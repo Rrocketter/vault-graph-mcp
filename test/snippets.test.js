@@ -2,6 +2,7 @@
 // Client snippets: every client, with and without a vault path, with awkward characters in the path.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { CLIENT_IDS, codexFileSnippet, httpSnippet, shellQuote, stdioSnippet, vscodeFileSnippet } from '../src/snippets.js';
 
@@ -98,5 +99,29 @@ describe('httpSnippet', () => {
   test('url and token are required', () => {
     assert.throws(() => httpSnippet('cursor', /** @type {any} */ ({ url: '', token: 'x' })), TypeError);
     assert.throws(() => httpSnippet('cursor', /** @type {any} */ ({ url: 'http://x' })), TypeError);
+  });
+});
+
+describe('README snippets', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const llms = readFileSync(new URL('../llms.txt', import.meta.url), 'utf8');
+
+  test('the install section holds the exact output of stdioSnippet for every client', () => {
+    for (const client of CLIENT_IDS) {
+      const { text } = stdioSnippet(client);
+      assert.ok(readme.includes(text), `README is missing the ${client} snippet`);
+    }
+  });
+
+  test('the VS Code and Codex file forms in the README equal the functions', () => {
+    assert.ok(readme.includes(/** @type {any} */ (vscodeFileSnippet()).text));
+    assert.ok(readme.includes(/** @type {any} */ (codexFileSnippet()).text));
+  });
+
+  test('every command in llms.txt that adds the server is one the README shows', () => {
+    for (const line of llms.split('\n')) {
+      const match = /`((?:claude|codex) mcp add [^`]+|code --add-mcp [^`]+)`/.exec(line);
+      if (match) assert.ok(readme.includes(match[1]), match[1]);
+    }
   });
 });

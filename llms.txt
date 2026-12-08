@@ -9,7 +9,7 @@ Run the server with `npx -y vault-graph-mcp`. With no arguments it uses the vaul
 - Claude Code: `claude mcp add vault-graph --scope user -- npx -y vault-graph-mcp`
 - Claude Desktop: install the `.mcpb` from the latest GitHub release, or add `{"mcpServers": {"vault-graph": {"command": "npx", "args": ["-y", "vault-graph-mcp"]}}}` to `claude_desktop_config.json`
 - Cursor: the same `mcpServers` JSON in `~/.cursor/mcp.json`
-- VS Code: `code --add-mcp '{"name":"vault-graph","command":"npx","args":["-y","vault-graph-mcp"]}'`
+- VS Code: `code --add-mcp '{"name":"vault-graph","type":"stdio","command":"npx","args":["-y","vault-graph-mcp"]}'`
 - Codex: `codex mcp add vault-graph -- npx -y vault-graph-mcp`
 - Any other client: `npx -y vault-graph-mcp --print-config generic`
 
