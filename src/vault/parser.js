@@ -196,7 +196,9 @@ export function maskNonProse(text) {
  */
 export function normalizeTag(raw) {
   if (typeof raw !== 'string' && typeof raw !== 'number') return null;
-  let tag = String(raw).trim();
+  let tag = String(raw);
+  if (tag.length > 400) return null;
+  tag = tag.trim();
   if (tag.startsWith('#')) tag = tag.slice(1);
   tag = tag.normalize('NFC').toLowerCase().replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '');
   if (tag === '' || tag.length > 200) return null;
@@ -271,8 +273,10 @@ function scan(text) {
         if (m) {
           let title = m[2].trim();
           // Optional closing sequence: " ##".
-          title = title.replace(/[ \t]+#+$/, '').trim();
-          if (/^#+$/.test(title)) title = '';
+          let stop = title.length;
+          while (stop > 0 && title[stop - 1] === '#') stop--;
+          if (stop === 0) title = '';
+          else if (stop < title.length && (title[stop - 1] === ' ' || title[stop - 1] === '\t')) title = title.slice(0, stop).trim();
           if (title !== '') headings.push({ level: m[1].length, text: title, line, offset: pos });
         }
       }
