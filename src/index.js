@@ -69,7 +69,7 @@ async function runPrintConfig(parsed, env, where) {
   try {
     const resolved = await resolveVault(parsed.options, env, where.cwd, where.platform, where.home);
     if (!resolved) return usageError(new VaultError('VAULT_NOT_CONFIGURED', NOT_CONFIGURED_MESSAGE));
-    const snippet = stdioSnippet(/** @type {any} */ (parsed.printConfig), { vaultPath: resolved.path });
+    const snippet = stdioSnippet(/** @type {any} */ (parsed.printConfig), { vaultPath: resolved.path, platform: where.platform });
     await writeOut(`${snippet.text}\n`);
     return 0;
   } catch (err) {

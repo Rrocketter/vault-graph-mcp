@@ -168,7 +168,9 @@ function stackFrames(err) {
  * @returns {VaultError} VAULT_NOT_CONFIGURED, with the places that were tried
  */
 export function notConfigured(ctx) {
-  return new VaultError('VAULT_NOT_CONFIGURED', NOT_CONFIGURED_MESSAGE, { tried: ctx.unconfigured?.tried ?? [] });
+  const problem = ctx.unconfigured?.problem;
+  const message = problem ? `${cap(problem, 400)}. ${NOT_CONFIGURED_MESSAGE}` : NOT_CONFIGURED_MESSAGE;
+  return new VaultError('VAULT_NOT_CONFIGURED', message, { tried: ctx.unconfigured?.tried ?? [] });
 }
 
 /**
@@ -207,7 +209,15 @@ export function handler(ctx, name, fn) {
   };
 }
 
-/** Shared zod fragments for tool input schemas. Description texts: PUBLISH-SPEC A.3. */
+/**
+ * A boolean that also accepts the strings "true" and "false", which some clients send for flags.
+ * @param {boolean} def default value
+ */
+export function flag(def) {
+  return z.preprocess((value) => (value === 'true' ? true : value === 'false' ? false : value), z.boolean()).default(def);
+}
+
+/** Shared zod fragments for tool input schemas. */
 export const shape = {
   note: z
     .string()
@@ -224,12 +234,12 @@ export const shape = {
    * @param {number} def default page size
    * @param {number} max largest page size
    */
-  limit: (def, max) => z.number().int().min(1).max(max).default(def).describe(`Maximum number of items to return (1 to ${max}, default ${def}).`),
+  limit: (def, max) => z.coerce.number().int().min(1).max(max).default(def).describe(`Maximum number of items to return (1 to ${max}, default ${def}).`),
   cursor: z.string().max(1024).optional().describe('next_cursor from the previous page.'),
   folder: z.string().max(512).optional().describe('Vault-relative folder, for example "Projects". Matches that folder and its subfolders.'),
   direction: z.enum(['in', 'out', 'both']).default('both').describe('Which links to follow: "in" (links to the note), "out" (links from it) or "both".'),
   /** @param {number} def default depth */
-  depth: (def) => z.number().int().min(1).max(3).default(def).describe('Number of link hops (1 to 3).'),
+  depth: (def) => z.coerce.number().int().min(1).max(3).default(def).describe('Number of link hops (1 to 3).'),
 };
 
 /** Annotations for read tools. */

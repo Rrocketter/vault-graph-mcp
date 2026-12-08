@@ -376,8 +376,8 @@ describe('configuration', () => {
     const file = path.join(FIXTURE_VAULT, 'Home.md');
     /** @type {string[][]} */
     const bad = [
-      ['/no/such/vault/anywhere'],
-      [file],
+      ['/no/such/vault/anywhere', '--check'],
+      [file, '--check'],
       [FIXTURE_VAULT, COMPANY_VAULT],
       [FIXTURE_VAULT, '--max-output-chars', '7999'],
       [FIXTURE_VAULT, '--max-output-chars', '200001'],
@@ -401,6 +401,11 @@ describe('configuration', () => {
       const error = await expectCode(loadConfig(argv, env), 'INVALID_ARGUMENT');
       assert.ok(error.message.length > 0 && error.message.length < 400, argv.join(' '));
     }
+    // Without --check a wrong vault path does not stop the server: it starts without a vault and says why.
+    const missing = await loadConfig(['/no/such/vault/anywhere'], env);
+    assert.match(missing.unconfigured?.problem ?? '', /^vault path "\/no\/such\/vault\/anywhere" does not exist or is not a directory$/);
+    const placeholder = await loadConfig([], { ...env, VAULT_GRAPH_VAULT: '${user_config.vault_path}' });
+    assert.match(placeholder.unconfigured?.problem ?? '', /unexpanded placeholder/);
     await expectCode(loadConfig([FIXTURE_VAULT], { ...env, VAULT_GRAPH_MAX_NOTES: 'lots' }), 'INVALID_ARGUMENT');
     await expectCode(loadConfig([FIXTURE_VAULT], { ...env, VAULT_GRAPH_LOG_LEVEL: 'loud' }), 'INVALID_ARGUMENT');
     await expectCode(loadConfig([FIXTURE_VAULT], { ...env, VAULT_GRAPH_CACHE_DIR: path.join(FIXTURE_VAULT, 'c') }), 'INVALID_ARGUMENT');
@@ -478,8 +483,9 @@ describe('command line', () => {
     const cases = [
       ['check with no vault', ['--check']],
       ['write with no vault', ['--allow-write']],
-      ['vault does not exist', [path.join(sandbox, 'no-such-vault')]],
-      ['vault is a file', [path.join(FIXTURE_VAULT, 'Home.md')]],
+      ['vault does not exist', [path.join(sandbox, 'no-such-vault'), '--check']],
+      ['vault is a file', [path.join(FIXTURE_VAULT, 'Home.md'), '--check']],
+      ['unexpanded placeholder', ['--check'], { VAULT_GRAPH_VAULT: '${user_config.vault_path}' }],
       ['unknown flag', [FIXTURE_VAULT, '--frobnicate']],
       ['missing flag value', [FIXTURE_VAULT, '--max-notes']],
       ['non-loopback embeddings URL', [FIXTURE_VAULT, '--ollama-url', 'http://example.com:11434']],
@@ -909,7 +915,7 @@ describe('zero-config options', () => {
     assert.equal(JSON.parse(ok.stdout).selected.source, 'argument');
     const bad = await run(['--list-vaults'], { env: { VAULT_PATH: path.join(sandbox, 'nowhere') } });
     assert.equal(bad.code, 2);
-    assert.match(bad.stderr, /vault path from VAULT_PATH does not exist or is not a directory/);
+    assert.match(bad.stderr, /vault path from VAULT_PATH \(".*nowhere"\) does not exist or is not a directory/);
     assert.equal(bad.stdout, '');
   });
 

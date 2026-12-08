@@ -208,14 +208,27 @@ function unusableReason(status, embedded) {
  *
  * @param {{ index: import('../vault/index.js').VaultIndex, embeddings: import('./embeddings.js').EmbeddingStore }} ctx
  * @param {{ query: string, mode?: 'auto'|'bm25'|'semantic', filter?: (id: string) => boolean }} options
- * @returns {Promise<{ mode: 'hybrid'|'bm25'|'semantic', semantic: SemanticStatus, terms: string[],
+ * @returns {Promise<{ mode: 'hybrid'|'bm25'|'semantic', semantic: SemanticStatus, terms: string[], variants: Record<string, string[]>,
  *                     hits: Array<{ id: string, score: number, matched: string[], chunk: number|null }>, notice?: string }>}
  * @throws {VaultError} EMBEDDINGS_UNAVAILABLE when `mode` is `semantic` and embeddings cannot be used
  */
 export async function hybridSearch(ctx, { query, mode = 'auto', filter }) {
   const { index, embeddings } = ctx;
   const { tokens, phrases } = parseQuery(query);
-  const terms = [...new Set(tokens)];
+  /** @type {Record<string, string[]>} */
+  const variants = {};
+  /** @type {string[]} */
+  const queryTerms = [...new Set(tokens)];
+  const terms = [...queryTerms];
+  if (mode !== 'semantic') {
+    // A word no note contains ("tides") is widened to related indexed words ("tide").
+    for (const term of queryTerms) {
+      const found = index.bm25.variants(term);
+      if (found.length === 0) continue;
+      variants[term] = found;
+      for (const word of found) if (!terms.includes(word)) terms.push(word);
+    }
+  }
   const usePhrases = mode !== 'semantic' && phrases.length > 0;
 
   /** @type {string[]|null} */
@@ -302,7 +315,7 @@ export async function hybridSearch(ctx, { query, mode = 'auto', filter }) {
 
   /** @type {'hybrid'|'bm25'|'semantic'} */
   const usedMode = mode === 'semantic' ? 'semantic' : keywordList && semanticList ? 'hybrid' : 'bm25';
-  const result = { mode: usedMode, semantic, terms, hits };
+  const result = { mode: usedMode, semantic, terms, variants, hits };
   return notice ? { ...result, notice } : result;
 }
 

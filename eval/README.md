@@ -17,7 +17,7 @@ npm run eval -- --distractors
 3. Reads the stream of events, collects the tool calls and scores them against the case.
 4. Prints a table, writes `eval/results/<timestamp>.json` (ignored by git) and exits with code 1 when a threshold is missed.
 
-User-level settings of the `claude` tool still load, so results can differ a little between machines.
+The runs use `--setting-sources project,local`, so the user's own settings and CLAUDE.md do not load and cannot name a vault.
 
 ## Cases
 

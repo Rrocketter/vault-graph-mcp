@@ -5,6 +5,29 @@
 
 import { tokenize } from './tokenize.js';
 
+const WORD_RE = /^[a-z]+$/;
+const MAX_VARIANTS = 6;
+
+/**
+ * Light English stemmer, used only to relate a query word to indexed words. It strips a plural,
+ * "ing", "ed" and a final "e". Words it does not know stay as they are.
+ *
+ * @param {string} word lower case, accent-free
+ * @returns {string}
+ */
+export function stem(word) {
+  let w = word;
+  if (w.length < 4) return w;
+  if (w.endsWith('ies') && w.length > 4) w = `${w.slice(0, -3)}y`;
+  else if (/(ss|sh|ch|x|z)es$/.test(w)) w = w.slice(0, -2);
+  else if (w.endsWith('s') && !/(ss|us|is)$/.test(w)) w = w.slice(0, -1);
+  if (w.endsWith('ing') && w.length > 5) w = w.slice(0, -3);
+  else if (w.endsWith('ed') && w.length > 4) w = w.slice(0, -2);
+  if (w.endsWith('e') && w.length > 3) w = w.slice(0, -1);
+  if (w.length > 3 && w[w.length - 1] === w[w.length - 2] && !/[aeiou]/.test(w[w.length - 1])) w = w.slice(0, -1);
+  return w;
+}
+
 export const FIELD_WEIGHTS = Object.freeze({ name: 3, headings: 2, tags: 2, body: 1 });
 
 /**
@@ -40,6 +63,8 @@ export class Bm25Index {
     this.totalLen = 0;
     /** @type {Map<string, Array<[string, number]>>|null} term -> [id, tf] */
     this.postings = null;
+    /** @type {Map<string, string[]>|null} light stem -> vocabulary terms, derived from the postings */
+    this.stems = null;
   }
 
   /** @returns {number} number of documents */
@@ -58,6 +83,7 @@ export class Bm25Index {
     this.docs.set(id, safe);
     this.totalLen += safe.len;
     this.postings = null;
+    this.stems = null;
   }
 
   /**
@@ -70,6 +96,7 @@ export class Bm25Index {
     this.docs.delete(id);
     this.totalLen -= doc.len;
     this.postings = null;
+    this.stems = null;
     return true;
   }
 
@@ -97,6 +124,38 @@ export class Bm25Index {
    */
   df(term) {
     return this.ensurePostings().get(term)?.length ?? 0;
+  }
+
+  /**
+   * Indexed words that stand in for a query term that no note contains: the same word with another
+   * ending ("tides" and "tide"), or a longer word that starts with it ("heliost" and "heliostat").
+   * Returns an empty list when the term itself is indexed or has no close relative.
+   *
+   * @param {string} term a token as produced by `tokenize`
+   * @returns {string[]} at most `MAX_VARIANTS` words, the most common first
+   */
+  variants(term) {
+    if (!WORD_RE.test(term) || term.length < 3) return [];
+    const postings = this.ensurePostings();
+    if (postings.has(term)) return [];
+    if (!this.stems) {
+      /** @type {Map<string, string[]>} */
+      const stems = new Map();
+      for (const word of postings.keys()) {
+        if (!WORD_RE.test(word)) continue;
+        const key = stem(word);
+        const list = stems.get(key);
+        if (list) list.push(word);
+        else stems.set(key, [word]);
+      }
+      this.stems = stems;
+    }
+    const found = new Set(this.stems.get(stem(term)) ?? []);
+    if (found.size === 0 && term.length >= 4) {
+      for (const word of postings.keys()) if (word.length > term.length && word.startsWith(term) && WORD_RE.test(word)) found.add(word);
+    }
+    const common = (/** @type {string} */ word) => postings.get(word)?.length ?? 0;
+    return [...found].sort((a, b) => common(b) - common(a) || (a < b ? -1 : a > b ? 1 : 0)).slice(0, MAX_VARIANTS);
   }
 
   /**

@@ -9,7 +9,7 @@ import { VaultError } from '../errors.js';
 import { bfs, hubs, orphans, shortestPath } from '../graph/algorithms.js';
 import { paginate } from '../util/cursor.js';
 import { noteKey } from '../vault/paths.js';
-import { ENVELOPE_RESERVE, READ_ONLY, byCodePoint, cap, fitEnvelopeList, folderMatcher, handler, ok, paged, ref, shape } from './respond.js';
+import { ENVELOPE_RESERVE, READ_ONLY, byCodePoint, cap, fitEnvelopeList, flag, folderMatcher, handler, ok, paged, ref, shape } from './respond.js';
 
 /** @typedef {import('../server.js').Ctx} Ctx */
 
@@ -136,8 +136,8 @@ export function registerGraphTools(server, ctx) {
       inputSchema: {
         note: shape.note,
         direction: z.enum(['in', 'out', 'both']).default('both').describe('"in": backlinks only. "out": outgoing links only. "both": the first page of each.'),
-        context: z.boolean().default(true).describe('Include up to 2 linking lines per backlink.'),
-        limit: z.number().int().min(1).max(100).default(20).describe('Maximum number of items per direction (1 to 100, default 20).'),
+        context: flag(true).describe('Include up to 2 linking lines per backlink.'),
+        limit: z.coerce.number().int().min(1).max(100).default(20).describe('Maximum number of items per direction (1 to 100, default 20).'),
         cursor: z.string().max(1024).optional().describe('next_cursor from the previous page. Only with direction "in" or "out".'),
       },
       annotations: READ_ONLY,
@@ -236,7 +236,7 @@ export function registerGraphTools(server, ctx) {
         note: shape.note,
         depth: shape.depth(1),
         direction: shape.direction,
-        max_nodes: z.number().int().min(1).max(300).default(50).describe('Largest number of nodes to return (1 to 300).'),
+        max_nodes: z.coerce.number().int().min(1).max(300).default(50).describe('Largest number of nodes to return (1 to 300).'),
       },
       annotations: READ_ONLY,
     },
@@ -300,8 +300,8 @@ export function registerGraphTools(server, ctx) {
       inputSchema: {
         from: shape.note,
         to: shape.note,
-        directed: z.boolean().default(false).describe('Follow links only in their own direction.'),
-        max_hops: z.number().int().min(1).max(20).default(10).describe('Longest path to look for, in hops (1 to 20).'),
+        directed: flag(false).describe('Follow links only in their own direction.'),
+        max_hops: z.coerce.number().int().min(1).max(20).default(10).describe('Longest path to look for, in hops (1 to 20).'),
       },
       annotations: READ_ONLY,
     },

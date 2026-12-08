@@ -167,10 +167,15 @@ describe('resolveVault, in order', () => {
     assert.equal(alias?.path, b);
     assert.equal(alias?.from, 'VAULT_PATH');
   });
-  it('empty and unexpanded values fall through to the next source', async () => {
+  it('empty values fall through to the next source, an unexpanded placeholder is an error', async () => {
     const b = await makeVaultDir('order-alias');
-    const r = await resolveVault({}, { VAULT_GRAPH_VAULT: '${user_config.vault_path}', VAULT_PATH: b }, emptyCwd, 'darwin', home);
+    const r = await resolveVault({}, { VAULT_GRAPH_VAULT: ' ', VAULT_PATH: b }, emptyCwd, 'darwin', home);
     assert.equal(r?.path, b);
+    const cwdVault = await makeVaultDir('order-placeholder', true);
+    await assert.rejects(
+      resolveVault({}, { VAULT_GRAPH_VAULT: '${user_config.vault_path}', VAULT_PATH: b }, cwdVault, 'darwin', home),
+      (/** @type {any} */ err) => err.code === 'INVALID_ARGUMENT' && /VAULT_GRAPH_VAULT is an unexpanded placeholder/.test(err.message),
+    );
     assert.equal(await resolveVault({}, { VAULT_GRAPH_VAULT: '  ', VAULT_PATH: '' }, emptyCwd, 'darwin', home), null);
   });
   it('an explicit path that does not exist throws, names its source and never falls through', async () => {
@@ -178,7 +183,7 @@ describe('resolveVault, in order', () => {
     const h = await homeWithRegistry(registryJson({ x: { path: cwdVault } }));
     await assert.rejects(
       resolveVault({}, { VAULT_PATH: path.join(sandbox, 'nope') }, cwdVault, 'darwin', h),
-      (/** @type {any} */ err) => err.code === 'INVALID_ARGUMENT' && err.message === 'vault path from VAULT_PATH does not exist or is not a directory',
+      (/** @type {any} */ err) => err.code === 'INVALID_ARGUMENT' && /^vault path from VAULT_PATH \(".*nope"\) does not exist or is not a directory$/.test(err.message),
     );
     await assert.rejects(resolveVault({ vault: path.join(FIXTURE_VAULT, 'Home.md'), vaultSource: 'argument' }, {}, cwdVault, 'darwin', h), /not a directory/);
   });

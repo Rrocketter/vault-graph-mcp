@@ -1,6 +1,6 @@
 /**
- * Tool descriptions and server instructions. The texts are fixed (PUBLISH-SPEC
- * A.4, A.5 and A.8) and change only together with the tool-selection eval.
+ * Tool descriptions and server instructions. The texts are fixed and change only
+ * together with the tool-selection eval.
  * Nothing in them comes from the vault, except the sanitised folder name.
  */
 

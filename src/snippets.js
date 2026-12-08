@@ -36,6 +36,35 @@ export function shellQuote(text) {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Quotes a word for cmd.exe and PowerShell, which both read double quotes. Plain words stay as they are.
+ * @param {string} text
+ * @returns {string}
+ */
+export function windowsQuote(text) {
+  if (/^[A-Za-z0-9_@%+=:,./\\-]+$/.test(text)) return text;
+  return `"${text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
+/**
+ * @param {{ platform?: string }|undefined} options
+ * @returns {boolean} true when the snippet is for native Windows
+ */
+function isWindows(options) {
+  return (options?.platform ?? process.platform) === 'win32';
+}
+
+/**
+ * The command that starts the server. On native Windows `npx` is a batch file that a client cannot
+ * start directly, so it runs through `cmd /c`.
+ * @param {boolean} win
+ * @param {string[]} args
+ * @returns {{ command: string, args: string[] }}
+ */
+function launcher(win, args) {
+  return win ? { command: 'cmd', args: ['/c', 'npx', ...args] } : { command: 'npx', args };
+}
+
 /** @param {string} text TOML basic string, quoted */
 function tomlString(text) {
   // A JSON string is a valid TOML basic string, but TOML has no \u007f short form issue: escape DEL too.
@@ -61,27 +90,34 @@ function serverName(name) {
  * Snippet that starts the stdio server with npx.
  *
  * @param {ClientId} client
- * @param {{ vaultPath?: string, name?: string }} [options] with `vaultPath` the path is pinned in the snippet
+ * @param {{ vaultPath?: string, name?: string, platform?: string }} [options] with `vaultPath` the path is pinned in the snippet.
+ *   `platform`: "win32" gives the native Windows form (double quotes, `cmd /c npx`). Default: this machine's.
  * @returns {ClientSnippet}
  */
 export function stdioSnippet(client, options = {}) {
   checkClient(client);
   const name = serverName(options.name);
   const vaultPath = options.vaultPath !== undefined && options.vaultPath !== '' ? options.vaultPath : undefined;
+  const win = isWindows(options);
   const args = ['-y', PACKAGE, ...(vaultPath ? [vaultPath] : [])];
   const label = LABELS[client];
+  const quote = win ? windowsQuote : shellQuote;
+  const run = launcher(win, args);
+  const words = [run.command, ...run.args].map(quote).join(' ');
 
   if (client === 'claude-code') {
-    return { client, label, language: 'shell', target: 'Run in a terminal', text: `claude mcp add ${name} --scope user -- npx ${args.map(shellQuote).join(' ')}` };
+    return { client, label, language: 'shell', target: 'Run in a terminal', text: `claude mcp add ${name} --scope user -- ${words}` };
   }
   if (client === 'codex') {
-    return { client, label, language: 'shell', target: 'Run in a terminal', text: `codex mcp add ${name} -- npx ${args.map(shellQuote).join(' ')}` };
+    return { client, label, language: 'shell', target: 'Run in a terminal', text: `codex mcp add ${name} -- ${words}` };
   }
   if (client === 'vscode') {
-    const json = JSON.stringify({ name, type: 'stdio', command: 'npx', args });
+    // The JSON argument of `code --add-mcp` loses its double quotes in cmd.exe. The file form has no such problem.
+    if (win) return vscodeFileSnippet({ vaultPath, name, platform: 'win32' });
+    const json = JSON.stringify({ name, type: 'stdio', ...run });
     return { client, label, language: 'shell', target: 'Run in a terminal', text: `code --add-mcp ${shellQuote(json)}` };
   }
-  const text = JSON.stringify({ mcpServers: { [name]: { command: 'npx', args } } }, null, 2);
+  const text = JSON.stringify({ mcpServers: { [name]: run } }, null, 2);
   const target =
     client === 'claude-desktop'
       ? 'Settings, Developer, Edit Config (claude_desktop_config.json)'
@@ -93,35 +129,37 @@ export function stdioSnippet(client, options = {}) {
 
 /**
  * Alternative file form for VS Code (`.vscode/mcp.json`, key "servers").
- * @param {{ vaultPath?: string, name?: string }} [options]
+ * @param {{ vaultPath?: string, name?: string, platform?: string }} [options]
  * @returns {ClientSnippet}
  */
 export function vscodeFileSnippet(options = {}) {
   const name = serverName(options.name);
   const args = ['-y', PACKAGE, ...(options.vaultPath ? [options.vaultPath] : [])];
+  const run = launcher(isWindows(options), args);
   return {
     client: 'vscode',
     label: LABELS.vscode,
     language: 'json',
     target: '.vscode/mcp.json',
-    text: JSON.stringify({ servers: { [name]: { type: 'stdio', command: 'npx', args } } }, null, 2),
+    text: JSON.stringify({ servers: { [name]: { type: 'stdio', ...run } } }, null, 2),
   };
 }
 
 /**
  * Alternative file form for Codex (`~/.codex/config.toml`).
- * @param {{ vaultPath?: string, name?: string }} [options]
+ * @param {{ vaultPath?: string, name?: string, platform?: string }} [options]
  * @returns {ClientSnippet}
  */
 export function codexFileSnippet(options = {}) {
   const name = serverName(options.name);
   const args = ['-y', PACKAGE, ...(options.vaultPath ? [options.vaultPath] : [])];
+  const run = launcher(isWindows(options), args);
   return {
     client: 'codex',
     label: LABELS.codex,
     language: 'toml',
     target: '~/.codex/config.toml',
-    text: `[mcp_servers.${name}]\ncommand = "npx"\nargs = [${args.map(tomlString).join(', ')}]`,
+    text: `[mcp_servers.${name}]\ncommand = ${tomlString(run.command)}\nargs = [${run.args.map(tomlString).join(', ')}]`,
   };
 }
 
@@ -129,7 +167,7 @@ export function codexFileSnippet(options = {}) {
  * Snippet that connects a client to a running HTTP endpoint.
  *
  * @param {ClientId} client
- * @param {{ url: string, token: string, name?: string }} options
+ * @param {{ url: string, token: string, name?: string, platform?: string }} options
  * @returns {ClientSnippet|null} null when the client cannot take an HTTP server from its configuration (claude-desktop)
  */
 export function httpSnippet(client, options) {
@@ -141,6 +179,7 @@ export function httpSnippet(client, options) {
   }
   const label = LABELS[client];
   const header = `Bearer ${token}`;
+  const quote = isWindows(options) ? windowsQuote : shellQuote;
   switch (client) {
     case 'claude-desktop':
       return null;
@@ -150,7 +189,7 @@ export function httpSnippet(client, options) {
         label,
         language: 'shell',
         target: 'Run in a terminal',
-        text: `claude mcp add --transport http ${name} ${shellQuote(url)} --header ${shellQuote(`Authorization: ${header}`)}`,
+        text: `claude mcp add --transport http ${name} ${quote(url)} --header ${quote(`Authorization: ${header}`)}`,
       };
     case 'cursor':
       return {

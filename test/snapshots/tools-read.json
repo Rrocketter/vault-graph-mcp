@@ -105,7 +105,6 @@
           "maxLength": 1024
         },
         "include_frontmatter": {
-          "default": true,
           "description": "Include the parsed frontmatter in the metadata of the first page.",
           "type": "boolean"
         }
@@ -133,7 +132,6 @@
           "maxLength": 512
         },
         "recursive": {
-          "default": true,
           "description": "Include notes in subfolders.",
           "type": "boolean"
         },
@@ -170,9 +168,19 @@
           ]
         },
         "property_value": {
-          "description": "Value to compare with. Write numbers and booleans as text: \"3\", \"true\".",
-          "type": "string",
-          "maxLength": 1000
+          "description": "Value to compare with. A number or boolean is accepted and compared as text: 3, true.",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 1000
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
         },
         "modified_after": {
           "description": "ISO 8601 date or date-time. Only notes modified at or after it. A date without a time starts at the beginning of that day, server local time.",
@@ -247,7 +255,6 @@
           ]
         },
         "context": {
-          "default": true,
           "description": "Include up to 2 linking lines per backlink.",
           "type": "boolean"
         },
@@ -395,7 +402,6 @@
           "description": "Note to look up: a vault-relative path (\"Projects/Tide Clock.md\"), a note name (\"Tide Clock\"), an alias, a title or a [[wikilink]]. Ids returned by other tools work unchanged."
         },
         "directed": {
-          "default": false,
           "description": "Follow links only in their own direction.",
           "type": "boolean"
         },
@@ -444,7 +450,6 @@
           "maxLength": 512
         },
         "exclude_linked": {
-          "default": false,
           "description": "Leave out notes that already link to or from this note.",
           "type": "boolean"
         }

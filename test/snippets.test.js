@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import { CLIENT_IDS, codexFileSnippet, httpSnippet, shellQuote, stdioSnippet, vscodeFileSnippet } from '../src/snippets.js';
+import { CLIENT_IDS, codexFileSnippet, httpSnippet, shellQuote, stdioSnippet, vscodeFileSnippet, windowsQuote } from '../src/snippets.js';
 
 const TRICKY = `/Users/o'brien/My "Notes" \\ vault $HOME`;
 
@@ -123,5 +123,38 @@ describe('README snippets', () => {
       const match = /`((?:claude|codex) mcp add [^`]+|code --add-mcp [^`]+)`/.exec(line);
       if (match) assert.ok(readme.includes(match[1]), match[1]);
     }
+  });
+});
+
+describe('native Windows snippets', () => {
+  const vaultPath = 'C:\\Users\\Me\\My Vault';
+  test('quote with double quotes and start npx through cmd /c', () => {
+    assert.equal(
+      stdioSnippet('claude-code', { vaultPath, platform: 'win32' }).text,
+      'claude mcp add vault-graph --scope user -- cmd /c npx -y vault-graph-mcp "C:\\Users\\Me\\My Vault"',
+    );
+    assert.equal(
+      stdioSnippet('codex', { vaultPath, platform: 'win32' }).text,
+      'codex mcp add vault-graph -- cmd /c npx -y vault-graph-mcp "C:\\Users\\Me\\My Vault"',
+    );
+    const desktop = JSON.parse(stdioSnippet('claude-desktop', { vaultPath, platform: 'win32' }).text);
+    assert.deepEqual(desktop.mcpServers['vault-graph'], { command: 'cmd', args: ['/c', 'npx', '-y', 'vault-graph-mcp', vaultPath] });
+  });
+  test('give VS Code the file form, because cmd.exe drops the quotes of the JSON argument', () => {
+    const vscode = stdioSnippet('vscode', { vaultPath, platform: 'win32' });
+    assert.equal(vscode.language, 'json');
+    assert.deepEqual(JSON.parse(vscode.text).servers['vault-graph'].args.slice(0, 3), ['/c', 'npx', '-y']);
+  });
+  test('escape a quote and a trailing backslash', () => {
+    assert.equal(windowsQuote('a"b c'), '"a\\"b c"');
+    assert.equal(windowsQuote('C:\\My Vault\\'), '"C:\\My Vault\\\\"');
+    assert.equal(windowsQuote('C:\\plain\\path'), 'C:\\plain\\path');
+  });
+  test('use double quotes for the HTTP header', () => {
+    const text = httpSnippet('claude-code', { url: 'http://127.0.0.1:27823/mcp', token: 'abc', platform: 'win32' })?.text;
+    assert.equal(text, 'claude mcp add --transport http vault-graph http://127.0.0.1:27823/mcp --header "Authorization: Bearer abc"');
+  });
+  test('leave the POSIX form alone on macOS and Linux', () => {
+    assert.match(stdioSnippet('claude-code', { vaultPath, platform: 'darwin' }).text, / -- npx -y vault-graph-mcp 'C:\\Users\\Me\\My Vault'$/);
   });
 });

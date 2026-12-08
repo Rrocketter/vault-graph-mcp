@@ -34,7 +34,7 @@ import { sha256Hex } from './util/fsx.js';
  * @property {boolean} check
  * @property {'argument'|'environment'|'cwd'|'obsidian'} [vaultSource]  how the vault was selected
  * @property {number} [otherVaults]        other vaults in Obsidian's registry (cwd and obsidian sources)
- * @property {{ tried: string[] }} [unconfigured]  set when no vault was found: the server answers every tool call with VAULT_NOT_CONFIGURED
+ * @property {{ tried: string[], problem?: string }} [unconfigured]  set when no vault was found: the server answers every tool call with VAULT_NOT_CONFIGURED
  */
 
 export const NOT_CONFIGURED_MESSAGE = NOT_CONFIGURED_TEXT;
@@ -426,9 +426,10 @@ export async function buildConfig(options, env = {}) {
 /**
  * Config of a server that found no vault. It has no index and no embeddings.
  * @param {Record<string, any>} options
+ * @param {string} [problem] why the vault the owner named could not be used
  * @returns {Config}
  */
-function unconfiguredConfig(options) {
+function unconfiguredConfig(options, problem) {
   return {
     vaultRoot: '',
     vaultName: '',
@@ -452,7 +453,7 @@ function unconfiguredConfig(options) {
     },
     logLevel: options.logLevel ?? DEFAULTS.logLevel,
     check: false,
-    unconfigured: { tried: [...TRIED] },
+    unconfigured: { tried: [...TRIED], ...(problem ? { problem } : {}) },
   };
 }
 
@@ -468,7 +469,16 @@ function unconfiguredConfig(options) {
  */
 export async function loadConfig(argv, env = {}, where = {}) {
   const { options } = parseCli(argv, env);
-  const resolved = await resolveVault(options, env, where.cwd ?? process.cwd(), where.platform ?? process.platform, where.home ?? os.homedir());
+  /** @type {Awaited<ReturnType<typeof resolveVault>>} */
+  let resolved;
+  try {
+    resolved = await resolveVault(options, env, where.cwd ?? process.cwd(), where.platform ?? process.platform, where.home ?? os.homedir());
+  } catch (err) {
+    // A path the owner named is wrong. A server that exits shows the client only "disconnected".
+    // Starting without a vault lets the model tell the user which path failed.
+    if (!(err instanceof VaultError) || options.check || options.allowWrite) throw err;
+    return unconfiguredConfig(options, err.message);
+  }
   if (!resolved) {
     if (options.check || options.allowWrite) throw usage(NOT_CONFIGURED_MESSAGE);
     return unconfiguredConfig(options);

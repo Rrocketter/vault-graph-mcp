@@ -17,7 +17,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      # Lifecycle scripts of dependencies do not run: this job holds no token, the later ones do.
+      - run: npm ci --ignore-scripts
       - run: npm test
         env:
           VGM_SKIP_PERF: '1'
@@ -49,7 +50,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build:mcpb
       - name: Notes from CHANGELOG.md
         run: |
@@ -86,8 +87,11 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: npm 11.5.1 or newer is needed for trusted publishing
         run: npm install -g npm@^11.5.1
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      # The tests ran in the verify job. The timing tests are skipped here, as they are on every shared runner.
       - run: npm publish --access public
+        env:
+          VGM_SKIP_PERF: '1'
 
   registry:
     name: Publish to the MCP Registry
@@ -98,7 +102,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Install mcp-publisher (pinned, verified with cosign)
         env:
           MCP_PUBLISHER_VERSION: v1.8.23

@@ -1,6 +1,6 @@
 /**
  * HTTP layer for the embed entry: stateless streamable HTTP with JSON
- * responses, behind nine ordered checks (PUBLISH-SPEC 1.2). It never opens a
+ * responses, behind nine ordered checks. It never opens a
  * socket: the caller owns the server and passes each request to `handle`.
  */
 

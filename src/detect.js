@@ -1,5 +1,5 @@
 /**
- * Finds the vault when the owner did not name one (PUBLISH-SPEC section B).
+ * Finds the vault when the owner did not name one.
  *
  * Order: --vault or the first argument, VAULT_GRAPH_VAULT, VAULT_PATH, the
  * working directory when it directly holds a ".obsidian" folder, then the
@@ -164,7 +164,9 @@ async function realOrSame(dir) {
  * @throws {VaultError} INVALID_ARGUMENT
  */
 export async function checkExplicitVault(vault, from) {
-  const label = from ? `vault path from ${from}` : 'vault path';
+  // The path is the owner's own input. Naming it lets them spot a typo.
+  const shown = [...String(vault).replace(/[\p{Cc}\u2028\u2029]/gu, '')].slice(0, 200).join('');
+  const label = from ? `vault path from ${from} ("${shown}")` : `vault path "${shown}"`;
   try {
     const real = await fs.realpath(path.resolve(vault));
     if (!(await fs.stat(real)).isDirectory()) throw new VaultError('INVALID_ARGUMENT', `${label} does not exist or is not a directory`);
@@ -173,6 +175,14 @@ export async function checkExplicitVault(vault, from) {
     if (err instanceof VaultError) throw err;
     throw new VaultError('INVALID_ARGUMENT', `${label} does not exist or is not a directory`);
   }
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean} true for an unexpanded "${...}" placeholder, which a client leaves when it does not fill in a setting
+ */
+function isPlaceholder(value) {
+  return typeof value === 'string' && value.trim().startsWith('${');
 }
 
 /**
@@ -190,12 +200,20 @@ export async function checkExplicitVault(vault, from) {
 export async function resolveVault(options, env, cwd, platform, home, log = {}) {
   /** @type {Array<[string, string, 'argument'|'environment']>} */
   const explicit = [];
-  const given = cleanValue(options?.vault);
-  if (given !== undefined) explicit.push([given, options.vaultFrom ?? 'the command line', options.vaultSource ?? 'argument']);
-  const fromEnv = cleanValue(env.VAULT_GRAPH_VAULT);
-  if (fromEnv !== undefined) explicit.push([fromEnv, 'VAULT_GRAPH_VAULT', 'environment']);
-  const alias = cleanValue(env.VAULT_PATH);
-  if (alias !== undefined) explicit.push([alias, 'VAULT_PATH', 'environment']);
+  const sources = /** @type {Array<[unknown, string, 'argument'|'environment']>} */ ([
+    [options?.vault, options?.vaultFrom ?? 'the command line', options?.vaultSource ?? 'argument'],
+    [env.VAULT_GRAPH_VAULT, 'VAULT_GRAPH_VAULT', 'environment'],
+    [env.VAULT_PATH, 'VAULT_PATH', 'environment'],
+  ]);
+  for (const [raw, from, source] of sources) {
+    // A placeholder that was never filled in is a configuration fault. Falling back to the
+    // last-opened vault would show the model a vault the owner did not choose.
+    if (isPlaceholder(raw)) {
+      throw new VaultError('INVALID_ARGUMENT', `vault path from ${from} is an unexpanded placeholder: the MCP client did not fill in the vault setting`);
+    }
+    const value = cleanValue(raw);
+    if (value !== undefined) explicit.push([value, from, source]);
+  }
   if (explicit.length > 0) {
     const [value, from, source] = explicit[0];
     const real = await checkExplicitVault(value, source === 'argument' ? null : from);

@@ -16,6 +16,7 @@ import {
   byCodePoint,
   cap,
   fitEnvelopeList,
+  flag,
   folderMatcher,
   frameText,
   handler,
@@ -249,7 +250,7 @@ export function registerNoteTools(server, ctx) {
               '(24000 by default). Continue with next_cursor.',
           ),
         cursor: shape.cursor,
-        include_frontmatter: z.boolean().default(true).describe('Include the parsed frontmatter in the metadata of the first page.'),
+        include_frontmatter: flag(true).describe('Include the parsed frontmatter in the metadata of the first page.'),
       },
       annotations: READ_ONLY,
     },
@@ -344,7 +345,7 @@ export function registerNoteTools(server, ctx) {
       description: DESCRIPTIONS.vault_list_notes,
       inputSchema: {
         folder: shape.folder,
-        recursive: z.boolean().default(true).describe('Include notes in subfolders.'),
+        recursive: flag(true).describe('Include notes in subfolders.'),
         tag: z
           .string()
           .min(1)
@@ -365,7 +366,11 @@ export function registerNoteTools(server, ctx) {
             'Comparison. eq and ne ignore letter case, and a list matches when one of its items does. contains matches part of a text or of a list item. ' +
               'gt, gte, lt and lte compare numbers by value and everything else as text, which orders ISO dates correctly.',
           ),
-        property_value: z.string().max(1000).optional().describe('Value to compare with. Write numbers and booleans as text: "3", "true".'),
+        property_value: z
+          .union([z.string().max(1000), z.number(), z.boolean()])
+          .transform((value) => String(value))
+          .optional()
+          .describe('Value to compare with. A number or boolean is accepted and compared as text: 3, true.'),
         modified_after: z
           .string()
           .max(40)

@@ -130,6 +130,8 @@ async function runOnce(testCase, variant) {
     '-p', testCase.prompt,
     '--model', model,
     '--mcp-config', configs[variant], '--strict-mcp-config',
+    // Leave out the user's own settings and CLAUDE.md, which can name a vault and make the score look better.
+    '--setting-sources', 'project,local',
     '--tools', '', '--allowedTools', `mcp__${SERVER}`, ...(variant === 'distractors' ? [`mcp__${DISTRACTOR}`] : []),
     '--permission-mode', 'dontAsk',
     '--output-format', 'stream-json', '--verbose',

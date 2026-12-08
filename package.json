@@ -41,7 +41,7 @@
     "test": "node --test",
     "eval": "node eval/tool-selection.mjs",
     "build:mcpb": "node scripts/build-mcpb.mjs",
-    "prepublishOnly": "node --test"
+    "prepublishOnly": "node scripts/prepublish.mjs"
   },
   "keywords": [
     "mcp",

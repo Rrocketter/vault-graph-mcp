@@ -1,5 +1,5 @@
 /**
- * Prompts (PUBLISH-SPEC A.10). They show up as slash commands in clients that
+ * Prompts. They show up as slash commands in clients that
  * support prompts and document the intended use. Each returns one user
  * message built from fixed text and the user's own arguments, never from vault data.
  */

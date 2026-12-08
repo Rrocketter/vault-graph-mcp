@@ -13,7 +13,7 @@ Goals:
 - Small: two runtime dependencies (`@modelcontextprotocol/sdk`, `zod`), no build step, no TypeScript. Modern ESM JavaScript with JSDoc types, Node 20 or newer.
 - Useful without extras: graph tools and BM25 search work with no Ollama. Embeddings are an optional upgrade.
 
-Non-goals for v0.2: an HTTP server of its own (the `vault-graph-mcp/embed` export gives the Obsidian plugin a read-only HTTP handler, section 13), Obsidian plugin APIs (Dataview queries, canvas files, block-level transclusion rendering), deleting or renaming notes, non-Ollama embedding backends, stemming or language-specific analysis.
+Non-goals for v0.2: an HTTP server of its own (the `vault-graph-mcp/embed` export gives the Obsidian plugin a read-only HTTP handler, section 13), Obsidian plugin APIs (Dataview queries, canvas files, block-level transclusion rendering), deleting or renaming notes, non-Ollama embedding backends, language-specific analysis. The index has no stemming. A query word that no note contains is widened at query time to indexed words with the same light stem or prefix.
 
 ## 2. Verified platform facts
 
@@ -409,7 +409,7 @@ Algorithms:
 
 ### 10.1 Tokenizer
 
-`TOKENIZER_VERSION = 2`. Steps: NFKD, remove the Latin-range combining diacritics U+0300 to U+036F, lower case, then extract runs of `[\p{L}\p{N}\p{M}]`. Only that range is removed, so `café` and `cafe` are one token while the vowel signs and viramas of Indic, Thai, Hebrew and Arabic text stay inside their words. Removing every mark would split such words at each sign. A run in Han, Hiragana, Katakana or Hangul script is emitted as overlapping bigrams (a single character run as one token). Other runs are emitted whole. Drop tokens longer than 40 characters. Drop one-character tokens unless they are a digit or CJK. No stop words and no stemming.
+`TOKENIZER_VERSION = 2`. Steps: NFKD, remove the Latin-range combining diacritics U+0300 to U+036F, lower case, then extract runs of `[\p{L}\p{N}\p{M}]`. Only that range is removed, so `café` and `cafe` are one token while the vowel signs and viramas of Indic, Thai, Hebrew and Arabic text stay inside their words. Removing every mark would split such words at each sign. A run in Han, Hiragana, Katakana or Hangul script is emitted as overlapping bigrams (a single character run as one token). Other runs are emitted whole. Drop tokens longer than 40 characters. Drop one-character tokens unless they are a digit or CJK. No stop words and no stemming at index time.
 
 ### 10.2 BM25
 

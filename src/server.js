@@ -23,7 +23,7 @@ import { VERSION } from './version.js';
  * @property {VaultIndex} index          null in unconfigured mode, where every tool call answers VAULT_NOT_CONFIGURED
  * @property {EmbeddingStore} embeddings null in unconfigured mode
  * @property {string} version
- * @property {{ tried: string[] }} [unconfigured]
+ * @property {{ tried: string[], problem?: string }} [unconfigured]
  */
 
 export { VERSION };
@@ -72,11 +72,12 @@ export function createServer(ctx) {
     vaultName: ctx.config.vaultName,
     allowWrite: ctx.config.allowWrite === true,
     unconfigured: ctx.unconfigured !== undefined,
+    problem: ctx.unconfigured?.problem,
   });
   const server = new McpServer({ name: 'vault-graph-mcp', version: ctx.version }, { instructions });
   // The SDK adds "$schema" and an "execution" block to every tool. Both are optional and their defaults
   // are what a client assumes when they are missing, but together they cost about 800 characters of
-  // every session, so they are dropped from the tool list (PUBLISH-SPEC A.6 budget).
+  // every session, so they are dropped from the tool list (budget: 16000 characters).
   const lowLevel = server.server;
   const setHandler = lowLevel.setRequestHandler.bind(lowLevel);
   /** @type {any} */ (lowLevel).setRequestHandler = (/** @type {any} */ schema, /** @type {any} */ handler) =>

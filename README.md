@@ -10,16 +10,22 @@ vault-graph-mcp is an MCP server that treats a folder of Markdown notes as a lin
 
 ## Quickstart
 
-1. Run this in a terminal (Claude Code shown, other clients are under [Install](#install)):
+1. See which vaults the server finds (it reads only the list of vault folders that Obsidian keeps, not your notes):
 
    ```sh
-   claude mcp add vault-graph --scope user -- npx -y vault-graph-mcp
+   npx -y vault-graph-mcp --list-vaults
    ```
 
-2. Restart the client.
-3. Ask: "Using my vault, what do my notes say about calibration?"
+2. Add the server with the path of the vault you want to share (Claude Code shown, other clients are under [Install](#install)):
 
-With no vault path the server uses the vault that Obsidian opened last. See [How the vault is found](#how-the-vault-is-found) to pin another one.
+   ```sh
+   claude mcp add vault-graph --scope user -- npx -y vault-graph-mcp "/path/to/your/vault"
+   ```
+
+3. Restart the client.
+4. Ask: "Using my vault, what do my notes say about calibration?"
+
+You can leave the path out. The server then uses the vault that Obsidian opened last, which may not be the one you meant if you keep a work vault and a personal vault. `vault_overview` reports which vault was picked and how many others exist. See [How the vault is found](#how-the-vault-is-found).
 
 ## Prompts to try
 
@@ -49,8 +55,10 @@ Check the setup first if you like. `npx -y vault-graph-mcp --check` builds the i
 ### Claude Code
 
 ```sh
-claude mcp add vault-graph --scope user -- npx -y vault-graph-mcp
+claude mcp add vault-graph --scope user -- npx -y vault-graph-mcp "/path/to/your/vault"
 ```
+
+On native Windows (not WSL) Claude Code starts `npx` through `cmd /c`, and paths take double quotes: `claude mcp add vault-graph --scope user -- cmd /c npx -y vault-graph-mcp "C:\Users\you\My Vault"`. `npx -y vault-graph-mcp --print-config claude-code "C:\Users\you\My Vault"` prints the right form for the machine it runs on.
 
 ### Claude Desktop
 
@@ -72,7 +80,7 @@ Or open Settings, then Developer, then Edit Config, and add the server to `claud
 }
 ```
 
-Claude Desktop does not read your shell profile. If `npx` or `node` is not found, or an older Node is picked up, put the full path of a Node 20 or newer binary in `command` (`which npx` prints it).
+Claude Desktop does not read your shell profile. If `npx` or `node` is not found, or an older Node is picked up, put the full path of a Node 20 or newer binary in `command` (`which npx` prints it, or `where npx` on Windows). On native Windows use `"command": "cmd"` and put `"/c", "npx"` before the other arguments.
 
 ### VS Code
 
@@ -163,8 +171,8 @@ The first source that yields a value decides.
 | 4 | The current folder, when it directly contains a `.obsidian` folder | `cwd` |
 | 5 | The vault that Obsidian opened last, from its `obsidian.json` registry | `obsidian` |
 
-- A value that is empty or starts with `${` counts as not set.
-- Sources 1 to 3 are explicit. If the path does not exist, the server stops with exit code 2. It never falls back to another vault, because serving a different folder than the one you named would be a privacy fault.
+- A value that is empty counts as not set. A value that starts with `${` is an error: the client did not fill in its setting, and the server does not guess a vault in its place.
+- Sources 1 to 3 are explicit. If the path does not exist, the server never falls back to another vault, because serving a different folder than the one you named would be a privacy fault. With `--check` or `--list-vaults` it exits with code 2 and names the path. When it runs as an MCP server it starts without a vault, so the assistant can tell you which path failed (`VAULT_NOT_CONFIGURED`, with the path in the message).
 - Source 4 looks at the current folder only, not at its parents.
 - Source 5 reads `obsidian.json` from the usual place for your system (macOS: `~/Library/Application Support/obsidian`, Windows: `%APPDATA%\obsidian`, Linux: `~/.config/obsidian`, also the Flatpak and Snap locations). With several vaults it takes the one that is open, else the most recently opened. The macOS location was checked on a real machine. The Windows and Linux locations follow Obsidian's conventions and have not been confirmed on real machines.
 - `--allow-write` needs an explicit path (sources 1 to 3), so write access never lands on a folder nobody named.
@@ -329,7 +337,7 @@ To use another model, pass `--embedding-model <name>`. Each model has its own ve
 
 The server is built so that a wrong or hostile tool call cannot do much.
 
-- It reads only inside the vault folder. Paths with `..`, absolute paths, symlinks that point outside the vault, hidden folders and ignored paths are all refused. Only `.md` files that are in the index can be read.
+- It reads only inside the vault folder. Paths with `..`, absolute paths, symlinks that point outside the vault, hidden folders and ignored paths are all refused. Only `.md` files that are in the index can be read. A hard link is a second name for the same file, so a hard link inside the vault to a file outside it is read like any other note. A hard link can only be made by someone with access to your machine, and it cannot arrive through git or a zip file.
 - It is read-only by default. The write tools do not exist for the client unless the server was started with `--allow-write`. Even then there is no tool that deletes or renames a note, and `vault_create_note` never overwrites one. Edits are written to a temporary file and moved into place, and an edit is refused when the file changed on disk in the meantime.
 - An edit names its target by path or by unique file name. Aliases and titles are refused there, because any note can declare them: a clipped web page with `aliases: [Inbox]` must not be able to receive the text meant for your real inbox note. Files that are read-only or not valid UTF-8 are left alone.
 - It makes no network requests except to the embedding endpoint. That endpoint must be a loopback address (`localhost`, `127.x.x.x` or `::1`) unless you pass `--allow-remote-embeddings`. There is no telemetry and no update check. With `--no-embeddings` the server makes no network requests at all. Proxy settings in the environment (`HTTP_PROXY`, `NODE_USE_ENV_PROXY`) are ignored for a loopback endpoint.
@@ -365,7 +373,7 @@ Your MCP client decides what happens to the tool results the server returns, bec
 - No Obsidian plugin features: Dataview queries, canvas files and rendered block transclusion are not supported. Links with a `#heading` or `^block` part count as links to the note.
 - No tool deletes or renames notes.
 - Ollama is the only embedding backend.
-- Keyword search does no stemming. "run" does not match "running". Semantic search covers part of that gap.
+- Keyword search matches whole words. When a query word appears in no note, the server also tries indexed words with the same stem ("tides" finds "tide") or that start with it, and reports them in `also_matched`. A word that does appear is never widened, so "run" does not match "running" when some note contains "run". Semantic search covers part of that gap.
 - Write tools replace a file with a new one of the same name. The file mode is kept, and on macOS the creation time as well. Extended attributes, Finder tags and ACLs are not copied, a hard link to the old file keeps the old text, and on Linux and Windows the creation time becomes the time of the edit.
 - Links are resolved the way Obsidian resolves them in the common cases (path, file name, alias, nearest folder on a tie). Obsidian's exact choice between several notes with the same name is not documented, so a few ambiguous links may point at a different note here. `vault_overview` counts ambiguous links.
 - Frontmatter is read with a YAML subset: plain and quoted scalars, block and one-line flow lists and maps, block scalars (`|` and `>`) and comments. Anchors and aliases, tags such as `!!str`, complex keys, flow collections or scalars that span several lines, tabs as indentation and multiple documents are not understood. The parser keeps what it could read, and `vault_update_frontmatter` refuses to edit a block it cannot rewrite without loss.

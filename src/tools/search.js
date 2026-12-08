@@ -9,7 +9,7 @@ import { hybridSearch, makeSnippet, relatedNotes } from '../search/hybrid.js';
 import { fitList } from '../util/cursor.js';
 import { parseFrontmatter } from '../vault/frontmatter.js';
 import { normalizeTag } from '../vault/parser.js';
-import { ENVELOPE_RESERVE, READ_ONLY, cap, folderMatcher, handler, ok, paged, ref, shape } from './respond.js';
+import { ENVELOPE_RESERVE, READ_ONLY, cap, flag, folderMatcher, handler, ok, paged, ref, shape } from './respond.js';
 
 /** @typedef {import('../server.js').Ctx} Ctx */
 
@@ -33,8 +33,7 @@ export function registerSearchTools(server, ctx) {
         cursor: shape.cursor,
         folder: shape.folder,
         tags: z
-          .array(z.string().min(1).max(200))
-          .max(10)
+          .preprocess((value) => (typeof value === 'string' ? [value] : value), z.array(z.string().min(1).max(200)).max(10))
           .optional()
           .describe('Only notes that carry every one of these tags, with or without #. A tag also matches its nested tags.'),
         mode: z
@@ -71,6 +70,11 @@ export function registerSearchTools(server, ctx) {
       /** @type {Record<string, unknown>} */
       const envelope = { query: args.query, mode: found.mode === 'bm25' ? 'keyword' : found.mode, semantic: found.semantic, total: found.hits.length };
       if (found.notice) envelope.notice = found.notice;
+      if (Object.keys(found.variants).length > 0) envelope.also_matched = found.variants;
+      if (found.hits.length === 0) {
+        envelope.hint =
+          'No notes matched. Search matches whole words, so try the singular or a stem, a shorter query, or one distinctive word. Use vault_list_notes to browse by folder, tag or property.';
+      }
 
       const page = await paged(ctx, 'vault_search', args, found.hits, envelope, async (hit) => {
         const note = index.notes.get(hit.id);
@@ -119,7 +123,7 @@ export function registerSearchTools(server, ctx) {
         note: shape.note,
         limit: shape.limit(10, 50),
         folder: shape.folder,
-        exclude_linked: z.boolean().default(false).describe('Leave out notes that already link to or from this note.'),
+        exclude_linked: flag(false).describe('Leave out notes that already link to or from this note.'),
       },
       annotations: READ_ONLY,
     },

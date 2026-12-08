@@ -52,9 +52,15 @@ Other changes:
 - The `vault-graph-mcp/embed` export, with a stateless HTTP handler for the Obsidian plugin.
 - `server.json` for the MCP Registry, the `.mcpb` bundle for Claude Desktop (`npm run build:mcpb`), `llms.txt`, `glama.json`, a `Dockerfile` and a release workflow.
 - The tool-selection eval (`npm run eval`), which measures whether a small model picks the right tool.
+- `vault_search` widens a query word that no note contains to indexed words with the same stem or that start with it ("tides" finds "tide"), lists them in `also_matched`, and gives a hint when nothing matches.
+- Tool arguments are forgiving: `property_value` may be a number or a boolean, `tags` may be one string, and numbers and flags sent as text ("5", "true") are accepted.
+- A wrong vault path no longer makes the server exit. It starts without a vault, and the model can tell the user which path failed.
+- `--print-config` and the snippets give the native Windows form (double quotes, `cmd /c npx`).
 
 ### Security
 
+- An unexpanded `${...}` vault setting is an error. It no longer falls back to the vault Obsidian opened last.
+- The vault folder name in the server instructions keeps only letters, digits, spaces, ".", "_" and "-", at most 40 characters.
 - `--allow-write` never applies to a vault that nobody named.
 - The checks of the HTTP endpoint run in a fixed order: closed, Host, Origin, path, method, bearer token (constant-time), content type, body size and time, JSON. Refusals carry `Cache-Control: no-store`, and no response carries CORS headers. Write tools are never registered on that endpoint.
 

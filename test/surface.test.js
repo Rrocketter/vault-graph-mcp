@@ -157,11 +157,13 @@ describe('server instructions', () => {
     const text = buildInstructions({ vaultName: hostile, allowWrite: false });
     const first = text.split('\n')[0];
     assert.equal((first.match(/"/g) ?? []).length, 2, 'the name sits between one pair of quotes');
+    assert.ok(!/[~\/]/.test(first.slice(first.indexOf('"'), first.lastIndexOf('"'))), 'no path characters survive in the name');
     assert.ok(!/[\r\u2028\u2029]/.test(text));
     assert.equal(text.split('\n').length, buildInstructions({ vaultName: 'x', allowWrite: false }).split('\n').length, 'no extra line');
-    assert.ok(sanitizeVaultName('a'.repeat(200)).length === 60);
-    assert.equal(sanitizeVaultName('a"b\u0007c'), "a'bc");
-    assert.equal(buildInstructions({ vaultName: '$& $1 $`', allowWrite: false }).split('\n')[0].includes('"$& $1 $`"'), true);
+    assert.ok(sanitizeVaultName('a'.repeat(200)).length === 40);
+    assert.equal(sanitizeVaultName('a"b\u0007c'), 'abc');
+    assert.equal(sanitizeVaultName('Meine Notizen (2024) é'), 'Meine Notizen 2024 é');
+    assert.equal(buildInstructions({ vaultName: 'a$&b', allowWrite: false }).split('\n')[0].includes('"ab"'), true);
 
     // The same through a real folder.
     const base = await makeTempDir();
