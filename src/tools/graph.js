@@ -500,7 +500,7 @@ export function registerGraphTools(server, ctx) {
         /** @type {Map<string, number>} */
         const counts = new Map();
         for (const note of index.notes.values()) {
-          for (const t of note.tags) if (t.includes(tag) || tag.includes(t)) counts.set(t, (counts.get(t) ?? 0) + 1);
+          for (const t of note.tags) if (t.includes(tag)) counts.set(t, (counts.get(t) ?? 0) + 1);
         }
         const similar = [...counts.entries()]
           .sort((a, b) => b[1] - a[1] || byCodePoint(a[0], b[0]))

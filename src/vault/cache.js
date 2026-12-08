@@ -103,11 +103,19 @@ export async function loadIndexCache(config) {
     const notes = new Map();
     for (const record of data.notes) {
       if (!validRecord(record)) continue;
-      for (const link of record.links) {
-        link.to = null;
-        link.status = 'unresolved';
-        link.ambiguous = false;
-      }
+      // Rebuilt as one fixed literal, the same shape the index creates for a parsed note.
+      record.links = record.links.map((/** @type {any} */ link) => ({
+        kind: link.kind === 'md' ? 'md' : 'wiki',
+        target: link.target,
+        heading: typeof link.heading === 'string' ? link.heading : null,
+        block: typeof link.block === 'string' ? link.block : null,
+        alias: typeof link.alias === 'string' ? link.alias : null,
+        embed: link.embed === true,
+        line: link.line,
+        to: null,
+        status: 'unresolved',
+        ambiguous: false,
+      }));
       notes.set(record.id, record);
     }
     return notes;
