@@ -9,7 +9,7 @@ import { after, before, describe, it } from 'node:test';
 import { ERROR_CODES, VaultError } from '../src/errors.js';
 import { createLogger } from '../src/log.js';
 import { argsHash, encodeCursor, decodeCursor, paginate, fitList } from '../src/util/cursor.js';
-import { sha256Hex, mapLimit, atomicWrite } from '../src/util/fsx.js';
+import { sha256Hex, mapLimit, atomicWrite, readCapped } from '../src/util/fsx.js';
 import { expectCode, listFiles, makeTempDir, sleep, tempLeftovers } from './helpers.js';
 
 describe('errors', () => {
@@ -392,5 +392,69 @@ describe('atomicWrite', () => {
     await atomicWrite(target, 'long name, replaced\n');
     assert.equal(await fs.readFile(target, 'utf8'), 'long name, replaced\n');
     assert.deepEqual(await tempLeftovers(dir), []);
+  });
+});
+
+describe('readCapped', () => {
+  it('reads the whole file up to the limit and one byte more when it is larger', async () => {
+    const dir = await makeTempDir();
+    try {
+      const file = path.join(dir, 'f.bin');
+      const data = Buffer.from(Array.from({ length: 200000 }, (_, i) => i % 251));
+      await fs.writeFile(file, data);
+      const handle = await fs.open(file, 'r');
+      try {
+        assert.ok((await readCapped(handle, 1_000_000, data.length)).equals(data));
+      } finally {
+        await handle.close();
+      }
+      // The size hint is wrong on purpose: the file "grew" after it was measured.
+      for (const hint of [0, 10, data.length]) {
+        const again = await fs.open(file, 'r');
+        try {
+          const part = await readCapped(again, 1000, hint);
+          assert.equal(part.length, 1001, `hint ${hint}: one byte over the limit, never the whole file`);
+          assert.ok(part.equals(data.subarray(0, 1001)));
+        } finally {
+          await again.close();
+        }
+        const whole = await fs.open(file, 'r');
+        try {
+          assert.ok((await readCapped(whole, data.length, hint)).equals(data), `hint ${hint}`);
+        } finally {
+          await whole.close();
+        }
+      }
+      await fs.writeFile(file, '');
+      const empty = await fs.open(file, 'r');
+      try {
+        assert.equal((await readCapped(empty, 100, 0)).length, 0);
+      } finally {
+        await empty.close();
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('atomicWrite: checked parent folder', () => {
+  it('refuses to write when the folder is not the expected one, and leaves no temp file', async () => {
+    const dir = await makeTempDir();
+    try {
+      await fs.mkdir(path.join(dir, 'a'));
+      await fs.mkdir(path.join(dir, 'b'));
+      const a = await fs.stat(path.join(dir, 'a'));
+      const b = await fs.stat(path.join(dir, 'b'));
+      await atomicWrite(path.join(dir, 'a', 'x.md'), 'one', { parent: { dev: a.dev, ino: a.ino } });
+      assert.equal(await fs.readFile(path.join(dir, 'a', 'x.md'), 'utf8'), 'one');
+      await expectCode(atomicWrite(path.join(dir, 'a', 'x.md'), 'two', { parent: { dev: b.dev, ino: b.ino } }), 'CONFLICT');
+      await expectCode(atomicWrite(path.join(dir, 'a', 'y.md'), 'two', { exclusive: true, parent: { dev: b.dev, ino: b.ino } }), 'CONFLICT');
+      assert.equal(await fs.readFile(path.join(dir, 'a', 'x.md'), 'utf8'), 'one');
+      assert.deepEqual(await listFiles(dir), ['a/x.md']);
+      assert.deepEqual(await tempLeftovers(dir), []);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -10,6 +10,8 @@ import { findFences } from '../vault/parser.js';
 /** @typedef {{ hash: string, start: number, end: number, heading: string|null }} Chunk */
 
 export const CHUNK = Object.freeze({ target: 1200, max: 1800, minHeadingSplit: 300, minChars: 20, maxPerNote: 12 });
+/** Longest title or heading that is put in front of a chunk. */
+const HEAD_MAX = 300;
 
 /**
  * The text that is embedded for one chunk.
@@ -20,10 +22,13 @@ export const CHUNK = Object.freeze({ target: 1200, max: 1800, minHeadingSplit: 3
  * @returns {string}
  */
 export function chunkText(text, note, chunk) {
+  // A title or heading of any length would otherwise be repeated in front of every chunk.
+  const title = String(note.title ?? '').slice(0, HEAD_MAX);
   if (chunk.end <= chunk.start) {
-    return [note.title, ...(note.aliases ?? []), ...(note.tags ?? [])].filter((s) => typeof s === 'string' && s !== '').join('\n').trim();
+    const names = [title, ...(note.aliases ?? []).slice(0, 20), ...(note.tags ?? []).slice(0, 50)];
+    return names.filter((s) => typeof s === 'string' && s !== '').join('\n').trim();
   }
-  return `${note.title}\n${chunk.heading ?? ''}\n${text.slice(chunk.start, chunk.end)}`.trim();
+  return `${title}\n${(chunk.heading ?? '').slice(0, HEAD_MAX)}\n${text.slice(chunk.start, chunk.end)}`.trim();
 }
 
 /**

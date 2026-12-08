@@ -957,6 +957,106 @@ describe('conflict detection', () => {
   });
 });
 
+describe('files that an edit must not touch', () => {
+  it('refuses a note that is not valid UTF-8 and leaves its bytes alone', async () => {
+    const latin = Buffer.from([0x23, 0x20, 0x43, 0x61, 0x66, 0xe9, 0x0a, 0x0a, 0x62, 0x6f, 0x64, 0x79, 0x0a]);
+    const env = await writable({ files: { 'Other.md': 'x\n' } });
+    try {
+      await fsp.writeFile(env.abs('Latin.md'), latin);
+      await env.ctx.index.refresh(['Latin.md']);
+      for (const [tool, args] of /** @type {Array<[string, Record<string, unknown>]>} */ ([
+        ['append_to_note', { note: 'Latin', content: 'new line' }],
+        ['update_frontmatter', { note: 'Latin', set: { status: 'done' } }],
+      ])) {
+        const err = await callError(env.client, tool, args);
+        assert.equal(err.code, 'IO_ERROR', tool);
+        assert.match(err.message, /not valid UTF-8/);
+        assert.ok((await fsp.readFile(env.abs('Latin.md'))).equals(latin), `${tool}: the bytes are unchanged`);
+      }
+      assert.deepEqual(await tempLeftovers(env.vault.root), []);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('keeps a byte order mark and every other byte of a valid note', async () => {
+    const env = await writable({ files: { 'Other.md': 'x\n' } });
+    try {
+      const original = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('# Café ☕ 日本語\r\n\r\nbody\r\n', 'utf8')]);
+      await fsp.writeFile(env.abs('Bom.md'), original);
+      await env.ctx.index.refresh(['Bom.md']);
+      await callJson(env.client, 'append_to_note', { note: 'Bom', content: 'more' });
+      const after = await fsp.readFile(env.abs('Bom.md'));
+      assert.ok(after.subarray(0, original.length).equals(original), 'the old bytes are a prefix of the new file');
+      assert.equal(after.subarray(original.length).toString('utf8'), 'more\r\n');
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('refuses a read-only note', { skip: process.platform === 'win32' }, async () => {
+    const env = await writable({ files: { 'Locked.md': 'locked\n' } });
+    try {
+      await fsp.chmod(env.abs('Locked.md'), 0o444);
+      const err = await callError(env.client, 'append_to_note', { note: 'Locked', content: 'x' });
+      assert.equal(err.code, 'IO_ERROR');
+      assert.match(err.message, /read-only/);
+      assert.equal((await callError(env.client, 'update_frontmatter', { note: 'Locked', set: { a: 1 } })).code, 'IO_ERROR');
+      assert.equal(await env.read('Locked.md'), 'locked\n');
+      assert.equal((await fsp.stat(env.abs('Locked.md'))).mode & 0o777, 0o444);
+    } finally {
+      await fsp.chmod(env.abs('Locked.md'), 0o644).catch(() => {});
+      await env.close();
+    }
+  });
+
+  it('detects an edit that keeps the size and the modification time', async () => {
+    const env = await writable({ files: { 'Note.md': 'aaaa\n' } });
+    const realOpen = fsp.open;
+    try {
+      const when = new Date('2031-03-02T10:00:00Z');
+      await fsp.utimes(env.abs('Note.md'), when, when);
+      await env.ctx.index.refresh(['Note.md']);
+      let fired = false;
+      /** @type {any} */ (fsp).open = async function (/** @type {any[]} */ ...args) {
+        if (!fired && /\.vgm-[^/\\]*\.tmp$/.test(String(args[0]))) {
+          fired = true;
+          // Another program saves the note: same length, same timestamp, other bytes.
+          await fsp.writeFile(env.abs('Note.md'), 'bbbb\n');
+          await fsp.utimes(env.abs('Note.md'), when, when);
+        }
+        return realOpen.apply(fsp, /** @type {any} */ (args));
+      };
+      const done = await callJson(env.client, 'append_to_note', { note: 'Note', content: 'tail' });
+      assert.equal(fired, true);
+      assert.equal(done.appended, true);
+      assert.equal(await env.read('Note.md'), 'bbbb\ntail\n', 'the other edit is kept, the append lands on top of it');
+    } finally {
+      /** @type {any} */ (fsp).open = realOpen;
+      await env.close();
+    }
+  });
+
+  it('keeps the creation time of the note on macOS', { skip: process.platform !== 'darwin' }, async () => {
+    const env = await writable({ files: { 'Old.md': 'old\n' } });
+    try {
+      const born = new Date('2020-01-01T00:00:00Z');
+      await fsp.utimes(env.abs('Old.md'), born, born);
+      const before = await fsp.stat(env.abs('Old.md'));
+      if (Math.abs(before.birthtimeMs - born.getTime()) > 2000) return; // This volume does not move creation times.
+      await env.ctx.index.refresh(['Old.md']);
+      await callJson(env.client, 'append_to_note', { note: 'Old', content: 'new' });
+      const after = await fsp.stat(env.abs('Old.md'));
+      assert.ok(Math.abs(after.birthtimeMs - born.getTime()) < 2000, `creation time is ${after.birthtime.toISOString()}`);
+      assert.ok(Date.now() - after.mtimeMs < 60_000, 'the modification time is now');
+      await callJson(env.client, 'update_frontmatter', { note: 'Old', set: { k: 1 } });
+      assert.ok(Math.abs((await fsp.stat(env.abs('Old.md'))).birthtimeMs - born.getTime()) < 2000);
+    } finally {
+      await env.close();
+    }
+  });
+});
+
 describe('write safety across many operations', () => {
   it('never deletes or renames a file and leaves no temp files behind', async () => {
     const env = await writable();

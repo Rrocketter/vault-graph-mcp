@@ -661,3 +661,159 @@ describe('logs', () => {
     }
   });
 });
+
+describe('a parent folder that is swapped for a link during a call', () => {
+  /**
+   * Runs `action` in place of the first call of `fs[method]` that `when` accepts.
+   * `action` gets a function that makes the real call. Returns a function that undoes the patch.
+   * @param {'open'|'mkdir'} method
+   * @param {(args: any[]) => boolean} when
+   * @param {(call: () => Promise<any>) => Promise<any>} action
+   */
+  function intercept(method, when, action) {
+    const target = /** @type {any} */ (fs);
+    const original = target[method];
+    let fired = false;
+    target[method] = function (/** @type {any[]} */ ...args) {
+      if (!fired && when(args)) {
+        fired = true;
+        return action(() => original.apply(fs, args));
+      }
+      return original.apply(fs, args);
+    };
+    return () => {
+      target[method] = original;
+    };
+  }
+
+  /** A vault with `dir/note.md`, and a folder outside of it that also holds a `note.md`. */
+  async function swapVault() {
+    const vault = await makeVault({ 'dir/note.md': 'inside text\n', 'Other.md': 'other\n' });
+    const outside = path.join(vault.base, 'outside');
+    await writeFiles(outside, { 'note.md': `${OUTSIDE} outside text\n` });
+    const dir = path.join(vault.root, 'dir');
+    const parked = path.join(vault.base, 'dir-parked');
+    const canLink = await trySymlink(outside, path.join(vault.base, 'probe-link'), 'dir');
+    return {
+      vault,
+      outside,
+      canLink,
+      swapIn: async () => {
+        await fs.rename(dir, parked);
+        await fs.symlink(outside, dir, 'dir');
+      },
+      swapOut: async () => {
+        await fs.unlink(dir);
+        await fs.rename(parked, dir);
+      },
+      outsideFiles: () => listFiles(outside),
+      outsideNote: () => fs.readFile(path.join(outside, 'note.md'), 'utf8'),
+    };
+  }
+  const isNote = (/** @type {any[]} */ args) => String(args[0]).endsWith(`${path.sep}dir${path.sep}note.md`);
+  const isTemp = (/** @type {any[]} */ args) => /\.vgm-[^/\\]*\.tmp$/.test(String(args[0]));
+
+  it('read: refuses when the folder is swapped between the path check and the open', async (t) => {
+    const env = await swapVault();
+    if (!env.canLink) return t.skip('symlinks are not permitted here');
+    const ctx = await openContext(env.vault.root);
+    const client = await connectClient(ctx);
+    let restore = () => {};
+    try {
+      // The link is still in place when the opened file is checked.
+      restore = intercept('open', isNote, async (call) => {
+        await env.swapIn();
+        return call();
+      });
+      const first = await callRaw(client, 'read_note', { note: 'dir/note.md' });
+      restore();
+      assert.equal(first.isError, true);
+      assert.equal(JSON.parse(first.content[0].text).error.code, 'PATH_OUTSIDE_VAULT');
+      assertClean(first.content.map((/** @type {any} */ b) => b.text).join('\n'), env.vault.base, 'read_note');
+      await env.swapOut();
+
+      // The link is gone again when the opened file is checked: the open file is still the outside one.
+      restore = intercept('open', isNote, async (call) => {
+        await env.swapIn();
+        const handle = await call();
+        await env.swapOut();
+        return handle;
+      });
+      await expectCode(ctx.index.readText('dir/note.md'), 'PATH_OUTSIDE_VAULT');
+      restore();
+      assert.equal(await ctx.index.readText('dir/note.md'), 'inside text\n', 'an undisturbed read still works');
+    } finally {
+      restore();
+      await client.close();
+      await closeCtx(ctx);
+      await env.vault.cleanup();
+    }
+  });
+
+  it('append: writes nothing outside when the folder is swapped before the temp file is made', async (t) => {
+    const env = await swapVault();
+    if (!env.canLink) return t.skip('symlinks are not permitted here');
+    const ctx = await openContext(env.vault.root, { allowWrite: true });
+    let restore = () => {};
+    try {
+      restore = intercept('open', isTemp, async (call) => {
+        await env.swapIn();
+        return call();
+      });
+      await expectCode(appendToNote(ctx, { id: 'dir/note.md', content: 'vaultonlytext' }), ['PATH_OUTSIDE_VAULT', 'CONFLICT']);
+      restore();
+      assert.equal(await env.outsideNote(), `${OUTSIDE} outside text\n`);
+      assert.deepEqual(await env.outsideFiles(), ['note.md'], 'no temp file is left outside');
+      await env.swapOut();
+      assert.equal(await fs.readFile(path.join(env.vault.root, 'dir/note.md'), 'utf8'), 'inside text\n');
+
+      // Swapped only while the temp file is created: the empty temp file outside gets no vault text.
+      restore = intercept('open', isTemp, async (call) => {
+        await env.swapIn();
+        const handle = await call();
+        await env.swapOut();
+        return handle;
+      });
+      const done = await appendToNote(ctx, { id: 'dir/note.md', content: 'vaultonlytext' });
+      restore();
+      assert.equal(done.id, 'dir/note.md', 'the retry writes to the real note');
+      assert.equal(await fs.readFile(path.join(env.vault.root, 'dir/note.md'), 'utf8'), 'inside text\nvaultonlytext\n');
+      assert.equal(await env.outsideNote(), `${OUTSIDE} outside text\n`);
+      for (const rel of await env.outsideFiles()) {
+        if (rel === 'note.md') continue;
+        assert.equal((await fs.stat(path.join(env.outside, rel))).size, 0, `${rel} must be empty`);
+      }
+    } finally {
+      restore();
+      await closeCtx(ctx);
+      await env.vault.cleanup();
+    }
+  });
+
+  it('create: makes folders one step at a time and stops when a step leaves the vault', async (t) => {
+    const env = await swapVault();
+    if (!env.canLink) return t.skip('symlinks are not permitted here');
+    const ctx = await openContext(env.vault.root, { allowWrite: true });
+    let restore = () => {};
+    try {
+      restore = intercept('mkdir', (args) => String(args[0]).endsWith(`${path.sep}dir${path.sep}sub`), async (call) => {
+        await env.swapIn();
+        return call();
+      });
+      await expectCode(createNote(ctx, { path: 'dir/sub/deep/New Note', content: 'vaultonlytext' }), ['PATH_OUTSIDE_VAULT', 'IO_ERROR']);
+      restore();
+      assert.deepEqual(await env.outsideFiles(), ['note.md']);
+      assert.deepEqual((await fs.readdir(env.outside)).sort(), ['note.md'], 'the folder made outside is removed again');
+      await env.swapOut();
+      assert.deepEqual(await listFiles(path.join(env.vault.root, 'dir')), ['note.md']);
+
+      const made = await createNote(ctx, { path: 'dir/sub/deep/New Note', content: 'vaultonlytext' });
+      assert.equal(made.id, 'dir/sub/deep/New Note.md');
+      assert.equal(await fs.readFile(path.join(env.vault.root, 'dir/sub/deep/New Note.md'), 'utf8'), 'vaultonlytext');
+    } finally {
+      restore();
+      await closeCtx(ctx);
+      await env.vault.cleanup();
+    }
+  });
+});

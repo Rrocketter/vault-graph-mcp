@@ -4,16 +4,21 @@
  * All of them are off unless the server was started with --allow-write.
  * Writes are atomic (temp file, fsync, rename or link) and never delete or
  * rename a note. A replace checks that the file did not change since it was
- * read.
+ * read. A replace puts a new file in place of the old one: on macOS the
+ * creation time is carried over, extended attributes and hard links are not.
  */
 
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { VaultError, fsErrorCode } from '../errors.js';
-import { atomicWrite } from '../util/fsx.js';
+import path from 'node:path';
+import { atomicWrite, readCapped } from '../util/fsx.js';
 import { editFrontmatter, parseFrontmatter } from './frontmatter.js';
 import { findSection, listHeadings } from './parser.js';
-import { noteKey, resolveForCreate, resolveInVault } from './paths.js';
+import { assertSameFile, noteKey, resolveForCreate, resolveInVault } from './paths.js';
+
+// `fatal`: bytes that are not UTF-8 are an error, not replaced. `ignoreBOM`: a BOM stays in the text.
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** @typedef {import('../server.js').Ctx} Ctx */
 
@@ -53,8 +58,61 @@ function assertSize(ctx, text, id) {
 }
 
 /**
+ * Opens a write target without following a link, checks it and reads it.
+ *
+ * @param {Ctx} ctx
+ * @param {string} abs real path from `resolveInVault`
+ * @param {string} id
+ * @returns {Promise<{ bytes: Buffer, stat: import('node:fs').Stats }>}
+ */
+async function readTarget(ctx, abs, id) {
+  let handle;
+  try {
+    const link = await fs.lstat(abs);
+    if (link.isSymbolicLink() || !link.isFile()) throw new VaultError('INVALID_PATH', 'Write target is not a regular file');
+    handle = await fs.open(abs, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new VaultError('INVALID_PATH', 'Write target is not a regular file');
+    if (stat.size > ctx.config.maxFileSize) throw new VaultError('FILE_TOO_LARGE', `${id} is larger than the configured limit`);
+    await assertSameFile(abs, stat, id);
+    const bytes = await readCapped(handle, ctx.config.maxFileSize, stat.size);
+    if (bytes.length > ctx.config.maxFileSize) throw new VaultError('FILE_TOO_LARGE', `${id} is larger than the configured limit`);
+    return { bytes, stat };
+  } catch (err) {
+    if (err instanceof VaultError) throw err;
+    const code = fsErrorCode(err);
+    if (code === 'ENOENT') throw new VaultError('NOTE_NOT_FOUND', `Note not found: ${id}`);
+    throw new VaultError('IO_ERROR', `Cannot read ${id} (${code})`);
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/**
+ * Device and inode of the folder that holds `abs`, taken while that folder is
+ * a real folder at its real path.
+ * @param {string} abs
+ * @param {string} id
+ * @returns {Promise<{ dev: number, ino: number }>}
+ */
+async function parentIdentity(abs, id) {
+  const dir = path.dirname(abs);
+  try {
+    const first = await fs.stat(dir);
+    const real = await fs.realpath(dir);
+    const second = await fs.stat(dir);
+    if (real === dir && first.isDirectory() && first.dev === second.dev && first.ino === second.ino) return { dev: first.dev, ino: first.ino };
+  } catch {
+    // Reported below.
+  }
+  throw new VaultError('CONFLICT', `The folder of ${id} changed while it was being edited. Nothing was written.`);
+}
+
+/**
  * Read, change, write back. The write is refused when the file changed in
- * between. One retry, then CONFLICT.
+ * between (other bytes, another inode, another time or size). One retry,
+ * then CONFLICT. A file that is not valid UTF-8 or that is read-only is
+ * refused, because the edit would change bytes it must not touch.
  *
  * @template T
  * @param {Ctx} ctx
@@ -65,25 +123,18 @@ function assertSize(ctx, text, id) {
 async function replaceNote(ctx, id, change) {
   for (let attempt = 0; ; attempt++) {
     const abs = await resolveInVault(ctx.config, id, ctx.index.ignore);
-    let handle;
-    let raw;
-    let before;
-    try {
-      const link = await fs.lstat(abs);
-      if (link.isSymbolicLink() || !link.isFile()) throw new VaultError('INVALID_PATH', 'Write target is not a regular file');
-      handle = await fs.open(abs, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-      before = await handle.stat();
-      if (!before.isFile()) throw new VaultError('INVALID_PATH', 'Write target is not a regular file');
-      if (before.size > ctx.config.maxFileSize) throw new VaultError('FILE_TOO_LARGE', `${id} is larger than the configured limit`);
-      raw = (await handle.readFile()).toString('utf8');
-    } catch (err) {
-      if (err instanceof VaultError) throw err;
-      const code = fsErrorCode(err);
-      if (code === 'ENOENT') throw new VaultError('NOTE_NOT_FOUND', `Note not found: ${id}`);
-      throw new VaultError('IO_ERROR', `Cannot read ${id} (${code})`);
-    } finally {
-      await handle?.close().catch(() => {});
+    const { bytes: rawBytes, stat: before } = await readTarget(ctx, abs, id);
+    if ((before.mode & 0o200) === 0) {
+      throw new VaultError('IO_ERROR', `${id} is read-only (its owner has no write permission). Nothing was written.`);
     }
+    /** @type {string} */
+    let raw;
+    try {
+      raw = UTF8_STRICT.decode(rawBytes);
+    } catch {
+      throw new VaultError('IO_ERROR', `${id} is not valid UTF-8 text. An edit would change bytes it must not touch, so nothing was written.`);
+    }
+    const parent = await parentIdentity(abs, id);
 
     const bom = raw.charCodeAt(0) === 0xfeff ? '\ufeff' : '';
     const result = change(bom ? raw.slice(1) : raw);
@@ -95,16 +146,26 @@ async function replaceNote(ctx, id, change) {
     try {
       await atomicWrite(abs, next, {
         mode: seen.mode & 0o777,
+        parent,
+        birthtime: seen.birthtime,
         beforeCommit: async () => {
+          const changed = () =>
+            new VaultError('CONFLICT', `${id} changed on disk while it was being edited. Nothing was written. Read it again and retry.`);
           let now;
           try {
             now = await fs.lstat(abs);
           } catch {
             throw new VaultError('CONFLICT', `${id} was removed while it was being edited. Nothing was written.`);
           }
-          if (!now.isFile() || now.mtimeMs !== seen.mtimeMs || now.size !== seen.size) {
-            throw new VaultError('CONFLICT', `${id} changed on disk while it was being edited. Nothing was written. Read it again and retry.`);
+          if (!now.isFile() || now.mtimeMs !== seen.mtimeMs || now.size !== seen.size || now.ino !== seen.ino || now.dev !== seen.dev) throw changed();
+          // Same time and size can still hide an edit (coarse timestamps), so the bytes are compared too.
+          let again;
+          try {
+            again = await readTarget(ctx, abs, id);
+          } catch {
+            throw changed();
           }
+          if (again.stat.ino !== seen.ino || again.stat.dev !== seen.dev || !again.bytes.equals(rawBytes)) throw changed();
         },
       });
     } catch (err) {
@@ -143,7 +204,7 @@ export async function createNote(ctx, { path: wanted, content = '', frontmatter 
   }
 
   const target = await resolveForCreate(ctx.config, wanted, ctx.index.ignore);
-  await atomicWrite(target.abs, text, { exclusive: true });
+  await atomicWrite(target.abs, text, { exclusive: true, parent: target.parent });
   await ctx.index.refresh([target.rel]);
   return { id: target.rel, bytes };
 }

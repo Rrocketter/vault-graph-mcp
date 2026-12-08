@@ -146,6 +146,33 @@ export async function resolveInVault(config, rel, ignore) {
   return real;
 }
 
+/**
+ * Confirms that an open file is the file that `abs` names. `resolveInVault`
+ * checks a path and the file is opened by path afterwards, so a parent folder
+ * that is swapped for a link in between would lead outside the vault. Here
+ * the path is resolved again and the file behind it is compared with the open
+ * one. Node has no `openat`: this narrows that window and does not close it.
+ *
+ * @param {string} abs real path that was opened
+ * @param {{ dev: number, ino: number }} opened `fstat` of the open file
+ * @param {string} id for the error message
+ * @throws {VaultError} PATH_OUTSIDE_VAULT with `details.moved`
+ */
+export async function assertSameFile(abs, opened, id) {
+  let same = false;
+  try {
+    const first = await fs.realpath(abs);
+    const now = await fs.stat(abs);
+    const second = await fs.realpath(abs);
+    same = first === abs && second === abs && now.dev === opened.dev && now.ino === opened.ino;
+  } catch {
+    same = false;
+  }
+  if (!same) {
+    throw new VaultError('PATH_OUTSIDE_VAULT', `The path of ${id} changed while the file was being opened. Nothing was read or written.`, { moved: true });
+  }
+}
+
 // Characters that Obsidian and common file systems do not accept in note names.
 const FORBIDDEN_CHARS = /[<>:"|?*#^[\]\\\u0000-\u001f\u007f]/;
 
@@ -156,7 +183,8 @@ const FORBIDDEN_CHARS = /[<>:"|?*#^[\]\\\u0000-\u001f\u007f]/;
  * @param {{ vaultRoot: string }} config
  * @param {string} rel vault-relative path. `.md` is appended when missing
  * @param {(rel: string, isDir: boolean) => boolean} ignore
- * @returns {Promise<{ rel: string, abs: string }>}
+ * @returns {Promise<{ rel: string, abs: string, parent: { dev: number, ino: number } }>}
+ *   `rel` uses the spelling of the folders on disk. `parent` identifies the folder the note goes into
  * @throws {VaultError} INVALID_PATH, IGNORED_PATH, PATH_OUTSIDE_VAULT, ALREADY_EXISTS, IO_ERROR
  */
 export async function resolveForCreate(config, rel, ignore) {
@@ -189,6 +217,7 @@ export async function resolveForCreate(config, rel, ignore) {
 
   // Nearest existing ancestor must be a real directory inside the vault.
   let existing = root;
+  let existingDepth = 0;
   for (let depth = 0; depth < parentSegments.length; depth++) {
     const candidate = path.join(existing, parentSegments[depth]);
     let stat;
@@ -201,16 +230,46 @@ export async function resolveForCreate(config, rel, ignore) {
     }
     if (!stat.isDirectory()) throw new VaultError('INVALID_PATH', 'A parent of that path is not a folder');
     existing = candidate;
+    existingDepth = depth + 1;
   }
-  await assertInside(root, existing, ignore);
+  let current = await assertInside(root, existing, ignore);
 
-  const parent = path.join(root, ...parentSegments);
-  try {
-    await fs.mkdir(parent, { recursive: true });
-  } catch (err) {
-    throw new VaultError('IO_ERROR', `Cannot create the parent folder (${fsErrorCode(err)})`);
+  // Missing folders are made one at a time. After each step the new folder must be a real
+  // folder at exactly that place, so a link put in the way cannot lead the next step outside.
+  for (let depth = existingDepth; depth < parentSegments.length; depth++) {
+    const next = path.join(current, parentSegments[depth]);
+    let made = false;
+    try {
+      if ((await fs.realpath(current)) !== current) throw new VaultError('PATH_OUTSIDE_VAULT', 'A parent folder changed while the note was being created. Nothing was written.');
+      await fs.mkdir(next);
+      made = true;
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      const code = fsErrorCode(err);
+      if (code !== 'EEXIST') throw new VaultError('IO_ERROR', `Cannot create the parent folder (${code})`);
+    }
+    let real = '';
+    let stat = null;
+    try {
+      real = await fs.realpath(next);
+      stat = await fs.lstat(next);
+    } catch {
+      stat = null;
+    }
+    if (real !== next || !stat || !stat.isDirectory() || !isInside(root, real)) {
+      if (made) await fs.rmdir(next).catch(() => {});
+      throw new VaultError('PATH_OUTSIDE_VAULT', 'A parent folder changed while the note was being created. Nothing was written.');
+    }
+    current = next;
   }
-  const parentReal = await assertInside(root, parent, ignore);
+  const parentReal = await assertInside(root, current, ignore);
+  let parentStat;
+  try {
+    parentStat = await fs.stat(parentReal);
+    if ((await fs.realpath(parentReal)) !== parentReal) throw new Error('moved');
+  } catch {
+    throw new VaultError('PATH_OUTSIDE_VAULT', 'A parent folder changed while the note was being created. Nothing was written.');
+  }
 
   const abs = path.join(parentReal, fileName);
   try {
@@ -226,7 +285,7 @@ export async function resolveForCreate(config, rel, ignore) {
     const wantedKey = noteKey(fileName);
     for (const name of await fs.readdir(parentReal)) {
       if (noteKey(name) === wantedKey && name.toLowerCase().endsWith('.md')) {
-        throw new VaultError('ALREADY_EXISTS', `A note with the same name already exists: ${[...parentSegments, name].join('/')}`);
+        throw new VaultError('ALREADY_EXISTS', `A note with the same name already exists: ${[...relOf(root, parentReal).split('/').filter(Boolean), name].join('/')}`);
       }
     }
   } catch (err) {
@@ -234,7 +293,8 @@ export async function resolveForCreate(config, rel, ignore) {
     throw new VaultError('IO_ERROR', `Cannot read the parent folder (${fsErrorCode(err)})`);
   }
 
-  return { rel: clean, abs };
+  const parentRel = relOf(root, parentReal);
+  return { rel: parentRel === '' ? fileName : `${parentRel}/${fileName}`, abs, parent: { dev: parentStat.dev, ino: parentStat.ino } };
 }
 
 /**

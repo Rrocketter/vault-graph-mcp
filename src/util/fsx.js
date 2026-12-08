@@ -47,6 +47,38 @@ export async function mapLimit(items, limit, fn) {
 }
 
 /**
+ * Reads an open file from its current position, but never more than
+ * `max + 1` bytes. A result longer than `max` means the file is over the
+ * limit, also when it grew after it was measured.
+ *
+ * @param {import('node:fs/promises').FileHandle} handle
+ * @param {number} max
+ * @param {number} [sizeHint] size from `fstat`
+ * @returns {Promise<Buffer>}
+ */
+export async function readCapped(handle, max, sizeHint = 0) {
+  const limit = Math.max(0, Math.floor(max)) + 1;
+  /** @type {Buffer[]} */
+  const chunks = [];
+  let total = 0;
+  let want = Math.min(limit, Math.max(0, Math.floor(sizeHint)) + 1);
+  for (;;) {
+    const buf = Buffer.allocUnsafe(Math.max(1, Math.min(want, limit - total)));
+    let filled = 0;
+    while (filled < buf.length) {
+      const { bytesRead } = await handle.read(buf, filled, buf.length - filled, null);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    total += filled;
+    if (filled > 0) chunks.push(filled === buf.length ? buf : buf.subarray(0, filled));
+    if (filled < buf.length || total >= limit) break;
+    want = 65536;
+  }
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+}
+
+/**
  * Temp file name next to the target. The leading dot keeps it out of the
  * index and the watcher.
  * @param {string} absPath
@@ -79,22 +111,58 @@ async function removeQuietly(p) {
  * - `beforeCommit` runs after the temp file is written and synced and before
  *   the rename or link. When it throws, the temp file is removed and the
  *   error is rethrown unchanged.
+ * - `parent`: device and inode of the folder the file must end up in. The
+ *   folder is checked before the temp file is created, again before any data
+ *   is written to it, and again before the rename or link. A folder that was
+ *   replaced in between (for example by a link to another place) gives
+ *   CONFLICT. Node has no `openat`, so this narrows the window of such a swap
+ *   and does not close it.
+ * - `birthtime`: creation time to give the new file. Applied on macOS only,
+ *   where a modification time before the creation time moves the creation
+ *   time back.
  *
  * @param {string} absPath
  * @param {string|Uint8Array} data
- * @param {{ mode?: number, exclusive?: boolean, beforeCommit?: () => Promise<void>|void }} [options]
+ * @param {{ mode?: number, exclusive?: boolean, beforeCommit?: () => Promise<void>|void,
+ *           parent?: { dev: number, ino: number }, birthtime?: Date }} [options]
  * @returns {Promise<void>}
- * @throws {VaultError} ALREADY_EXISTS or IO_ERROR
+ * @throws {VaultError} ALREADY_EXISTS, CONFLICT or IO_ERROR
  */
-export async function atomicWrite(absPath, data, { mode, exclusive = false, beforeCommit } = {}) {
+export async function atomicWrite(absPath, data, { mode, exclusive = false, beforeCommit, parent, birthtime } = {}) {
   const temp = tempPathFor(absPath);
+  const dir = path.dirname(absPath);
+  const moved = () => new VaultError('CONFLICT', 'The folder of the file changed while it was being written. Nothing was written.');
+  const checkParent = async () => {
+    if (!parent) return;
+    let now = null;
+    try {
+      now = await fs.stat(dir);
+    } catch {
+      now = null;
+    }
+    if (!now || !now.isDirectory() || now.dev !== parent.dev || now.ino !== parent.ino) throw moved();
+  };
   let created = false;
   /** @type {{ error: unknown }|null} */
   let hookFailure = null;
   try {
+    await checkParent();
     const handle = await fs.open(temp, 'wx', mode === undefined ? 0o666 : mode);
     created = true;
     try {
+      if (parent) {
+        // Nothing is written until the empty temp file is known to be in the checked folder.
+        await checkParent();
+        const mine = await handle.stat();
+        let there = null;
+        try {
+          there = await fs.lstat(temp);
+        } catch {
+          there = null;
+        }
+        if (!there || there.dev !== mine.dev || there.ino !== mine.ino) throw moved();
+        await checkParent();
+      }
       if (mode !== undefined) {
         try {
           await handle.chmod(mode);
@@ -103,6 +171,17 @@ export async function atomicWrite(absPath, data, { mode, exclusive = false, befo
         }
       }
       await handle.writeFile(data);
+      if (birthtime instanceof Date && process.platform === 'darwin' && Number.isFinite(birthtime.getTime()) && birthtime.getTime() > 0) {
+        try {
+          const now = new Date();
+          if (birthtime.getTime() < now.getTime()) {
+            await handle.utimes(now, birthtime);
+            await handle.utimes(now, now);
+          }
+        } catch {
+          // The creation time is a nicety. The write goes on without it.
+        }
+      }
       await handle.sync();
     } finally {
       await handle.close();
@@ -117,6 +196,7 @@ export async function atomicWrite(absPath, data, { mode, exclusive = false, befo
       }
     }
 
+    await checkParent();
     if (!exclusive) {
       await fs.rename(temp, absPath);
       created = false;

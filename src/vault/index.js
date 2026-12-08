@@ -16,11 +16,11 @@ import { Graph } from '../graph/graph.js';
 import { silentLogger } from '../log.js';
 import { Bm25Index, buildDoc } from '../search/bm25.js';
 import { chunkNote } from '../search/chunk.js';
-import { mapLimit, sha256Hex } from '../util/fsx.js';
+import { mapLimit, readCapped, sha256Hex } from '../util/fsx.js';
 import { createIgnore } from '../util/glob.js';
 import { loadIndexCache, saveIndexCache } from './cache.js';
 import { parseNote } from './parser.js';
-import { normalizeRel, noteKey, realRoot, resolveInVault, toPosix } from './paths.js';
+import { assertSameFile, isInside, normalizeRel, noteKey, realRoot, resolveInVault, toPosix } from './paths.js';
 import { LinkResolver } from './resolver.js';
 import { scanVault } from './scanner.js';
 import { startWatcher } from './watcher.js';
@@ -207,7 +207,8 @@ export class VaultIndex extends EventEmitter {
 
   /**
    * Safe read of one note file: confined to the vault, size limited, no
-   * symlink followed on the last path segment.
+   * symlink followed on the last path segment, and the opened file is
+   * compared with the checked path.
    *
    * @param {string} id
    * @returns {Promise<{ text: string, size: number, mtimeMs: number, hash: string }>}
@@ -229,7 +230,9 @@ export class VaultIndex extends EventEmitter {
       if (stat.size > this.config.maxFileSize) {
         throw new VaultError('FILE_TOO_LARGE', `${id} is larger than the configured limit of ${this.config.maxFileSize} bytes`);
       }
-      const bytes = await handle.readFile();
+      // The file that was opened must be the one the checked path names (no folder swapped in between).
+      await assertSameFile(abs, stat, id);
+      const bytes = await readCapped(handle, this.config.maxFileSize, stat.size);
       if (bytes.length > this.config.maxFileSize) {
         throw new VaultError('FILE_TOO_LARGE', `${id} is larger than the configured limit of ${this.config.maxFileSize} bytes`);
       }
@@ -257,7 +260,8 @@ export class VaultIndex extends EventEmitter {
       file = await this.readFile(id);
     } catch (err) {
       const code = err instanceof VaultError ? err.code : 'IO_ERROR';
-      if (code === 'NOTE_NOT_FOUND') return 'missing';
+      // A path that moved during the read is looked at again by the next refresh or sweep.
+      if (code === 'NOTE_NOT_FOUND' || (err instanceof VaultError && err.details.moved === true)) return 'missing';
       if (seen) this.unreadable.set(id, { size: seen.size, mtimeMs: seen.mtimeMs });
       this.log.debug('file skipped', { id, code });
       return null;
