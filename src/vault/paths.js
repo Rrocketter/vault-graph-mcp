@@ -8,6 +8,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { VaultError, fsErrorCode } from '../errors.js';
 
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+
 /**
  * @param {string} p
  * @returns {string} the path with backslashes turned into forward slashes
@@ -23,7 +25,11 @@ export function toPosix(p) {
  * @returns {string}
  */
 export function noteKey(s) {
-  const key = String(s).normalize('NFC').toLowerCase().replace(/\\/g, '/');
+  let key = String(s);
+  // normalize() is slow and most names are plain ASCII.
+  if (NON_ASCII_RE.test(key)) key = key.normalize('NFC');
+  key = key.toLowerCase();
+  if (key.includes('\\')) key = key.replace(/\\/g, '/');
   return key.endsWith('.md') ? key.slice(0, -3) : key;
 }
 

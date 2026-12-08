@@ -7,9 +7,12 @@ import path from 'node:path';
 import { VaultError } from '../errors.js';
 import { noteKey } from './paths.js';
 
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+
 /** @param {string} s */
 function lowerKey(s) {
-  return s.normalize('NFC').toLowerCase();
+  // normalize() is the slow part, and most names are plain ASCII.
+  return (NON_ASCII_RE.test(s) ? s.normalize('NFC') : s).toLowerCase();
 }
 
 /** @param {string} a @param {string} b */
@@ -54,6 +57,11 @@ export class LinkResolver {
     this.bySuffix = null;
     /** @type {Set<string>} */
     this.attachmentKeys = new Set();
+    /**
+     * Results for plain wikilink targets, by target text. Many links share a target.
+     * @type {Map<string, { candidates: string[]|null, status: 'self'|'attachment'|'unresolved'|null }>}
+     */
+    this.wikiCache = new Map();
 
     for (const note of notes) {
       const id = note.id;
@@ -129,26 +137,53 @@ export class LinkResolver {
    * @returns {{ to: string|null, status: 'note'|'self'|'attachment'|'unresolved', ambiguous: boolean }}
    */
   resolveLink(link, sourceId) {
-    let target = String(link.target ?? '').trim().replace(/\\/g, '/').normalize('NFC');
-    if (target.toLowerCase().endsWith('.md')) target = target.slice(0, -3);
-    if (target === '') return { to: sourceId, status: 'self', ambiguous: false };
-
+    const raw = typeof link.target === 'string' ? link.target : String(link.target ?? '');
     const sourceFolder = this.folders.get(sourceId) ?? (sourceId.includes('/') ? sourceId.slice(0, sourceId.lastIndexOf('/')) : '');
+
+    // Plain wikilinks do not depend on the source note until a tie has to be broken.
+    const cacheable = link.kind !== 'md';
+    if (cacheable) {
+      const known = this.wikiCache.get(raw);
+      if (known) {
+        if (known.candidates) {
+          const to = this.pick(known.candidates, sourceFolder);
+          return { to, status: to === sourceId ? 'self' : 'note', ambiguous: known.candidates.length > 1 };
+        }
+        if (known.status === 'self') return { to: sourceId, status: 'self', ambiguous: false };
+        if (known.status) return { to: null, status: known.status, ambiguous: false };
+      }
+    }
+
+    let target = raw.trim();
+    if (target.includes('\\')) target = target.replace(/\\/g, '/');
+    if (NON_ASCII_RE.test(target)) target = target.normalize('NFC');
+    if (target.length >= 3 && target.slice(-3).toLowerCase() === '.md') target = target.slice(0, -3);
+    if (target === '') {
+      if (cacheable) this.wikiCache.set(raw, { candidates: null, status: 'self' });
+      return { to: sourceId, status: 'self', ambiguous: false };
+    }
+    const dotted = target.startsWith('./') || target.startsWith('../');
+    const remember = cacheable && !dotted;
+
     /** @param {string[]} candidates */
     const done = (candidates) => {
+      if (remember) this.wikiCache.set(raw, { candidates, status: null });
       const to = this.pick(candidates, sourceFolder);
       return { to, status: /** @type {'note'|'self'} */ (to === sourceId ? 'self' : 'note'), ambiguous: candidates.length > 1 };
     };
     /** @param {string[]} keys */
     const fallback = (keys) => {
+      /** @type {'attachment'|'unresolved'} */
+      let status = 'unresolved';
       for (const key of keys) {
-        if (this.attachmentKeys.has(key)) return { to: null, status: /** @type {const} */ ('attachment'), ambiguous: false };
         const slash = key.lastIndexOf('/');
-        if (slash !== -1 && this.attachmentKeys.has(key.slice(slash + 1))) {
-          return { to: null, status: /** @type {const} */ ('attachment'), ambiguous: false };
+        if (this.attachmentKeys.has(key) || (slash !== -1 && this.attachmentKeys.has(key.slice(slash + 1)))) {
+          status = 'attachment';
+          break;
         }
       }
-      return { to: null, status: /** @type {const} */ ('unresolved'), ambiguous: false };
+      if (remember) this.wikiCache.set(raw, { candidates: null, status });
+      return { to: null, status, ambiguous: false };
     };
 
     // Vault-absolute.
@@ -158,7 +193,6 @@ export class LinkResolver {
       return exact ? done(exact) : fallback([key]);
     }
 
-    const dotted = target.startsWith('./') || target.startsWith('../');
     const targetKey = lowerKey(target);
 
     // Relative to the folder of the source note.
