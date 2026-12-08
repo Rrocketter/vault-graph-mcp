@@ -1,0 +1,45 @@
+{
+  "name": "vault-graph-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that gives AI assistants graph-aware and semantic access to a folder of Markdown notes (Obsidian vault). No Obsidian app or plugin required.",
+  "license": "MIT",
+  "author": "vault-graph-mcp contributors",
+  "type": "module",
+  "bin": {
+    "vault-graph-mcp": "src/index.js"
+  },
+  "main": "src/server.js",
+  "exports": {
+    ".": "./src/server.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "prepublishOnly": "node --test"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "obsidian",
+    "markdown",
+    "knowledge-graph",
+    "backlinks",
+    "wikilinks",
+    "bm25",
+    "semantic-search",
+    "ollama"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}
