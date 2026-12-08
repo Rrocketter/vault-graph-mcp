@@ -1,6 +1,6 @@
 {
   "name": "vault-graph-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server that gives AI assistants graph-aware and semantic access to a folder of Markdown notes (Obsidian vault). No Obsidian app or plugin required.",
   "license": "MIT",
   "author": "Rahul Gupta (https://github.com/Rrocketter)",
@@ -19,6 +19,10 @@
   "main": "src/server.js",
   "exports": {
     ".": "./src/server.js",
+    "./embed": {
+      "types": "./src/embed.d.ts",
+      "default": "./src/embed.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -49,5 +53,6 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
-  }
+  },
+  "mcpName": "io.github.Rrocketter/vault-graph-mcp"
 }

@@ -4,28 +4,18 @@
  * waiting for either.
  */
 
-import fs from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createLogger } from './log.js';
 import { EmbeddingStore } from './search/embeddings.js';
 import { registerTools } from './tools/index.js';
 import { VaultIndex } from './vault/index.js';
+import { VERSION } from './version.js';
 
 /** @typedef {import('./config.js').Config} Config */
 /** @typedef {import('./log.js').Logger} Logger */
 /** @typedef {{ config: Config, log: Logger, index: VaultIndex, embeddings: EmbeddingStore, version: string }} Ctx */
 
-/** @returns {string} */
-function readVersion() {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    return typeof pkg.version === 'string' ? pkg.version : '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-}
-
-export const VERSION = readVersion();
+export { VERSION };
 
 const INSTRUCTIONS = [
   'This server gives access to a folder of Markdown notes (an Obsidian vault) as a link graph with search.',

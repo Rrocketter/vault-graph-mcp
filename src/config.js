@@ -313,6 +313,77 @@ async function realpathLoose(abs) {
 }
 
 /**
+ * Turns plain options into a Config: resolves the vault path, validates the
+ * values and fills in defaults. Used by `loadConfig` (after the CLI is parsed)
+ * and by `src/embed.js` (no argument list).
+ *
+ * @param {Record<string, any>} options same field names as the `options` of `parseCli`; only `vault` is required
+ * @param {Record<string, string|undefined>} [env] used for the default cache location
+ * @returns {Promise<Config>}
+ * @throws {VaultError} INVALID_ARGUMENT
+ */
+export async function buildConfig(options, env = {}) {
+  if (!options.vault) {
+    throw usage('no vault path given. Pass it as the first argument or set VAULT_GRAPH_VAULT');
+  }
+  const maxOutputChars = options.maxOutputChars ?? DEFAULTS.maxOutputChars;
+  if (!Number.isInteger(maxOutputChars) || maxOutputChars < DEFAULTS.minOutputChars || maxOutputChars > DEFAULTS.maxOutputCharsLimit) {
+    throw usage(`--max-output-chars must be between ${DEFAULTS.minOutputChars} and ${DEFAULTS.maxOutputCharsLimit}`);
+  }
+
+  let vaultRoot;
+  try {
+    vaultRoot = await fs.realpath(path.resolve(String(options.vault)));
+    const stat = await fs.stat(vaultRoot);
+    if (!stat.isDirectory()) throw usage('vault path is not a directory');
+  } catch (err) {
+    if (err instanceof VaultError) throw err;
+    throw usage('vault path does not exist or cannot be read');
+  }
+
+  // The URL is validated even when embeddings are off, so a risky setting never goes unnoticed.
+  const url = checkEmbeddingsUrl(options.ollamaUrl ?? DEFAULTS.ollamaUrl, options.allowRemoteEmbeddings === true);
+
+  /** @type {string|null} */
+  let cacheDir = null;
+  if (options.cache !== false) {
+    const base = options.cacheDir ? path.resolve(options.cacheDir) : defaultCacheBase(env);
+    const realBase = await realpathLoose(base);
+    if (realBase === vaultRoot || realBase.startsWith(vaultRoot + path.sep)) {
+      throw usage('cache directory must not be inside the vault');
+    }
+    cacheDir = path.join(realBase, vaultHash(vaultRoot));
+  }
+
+  const model = options.embeddingModel ?? DEFAULTS.embeddingModel;
+  const prefixes = embeddingPrefixes(model);
+  return {
+    vaultRoot,
+    vaultName: path.basename(vaultRoot),
+    allowWrite: options.allowWrite === true,
+    ignore: options.ignore ?? [],
+    maxFileSize: options.maxFileSize ?? DEFAULTS.maxFileSize,
+    maxNotes: options.maxNotes ?? DEFAULTS.maxNotes,
+    maxOutputChars,
+    cacheDir,
+    watch: options.watch !== false,
+    embeddings: {
+      enabled: options.embeddings !== false,
+      url: url.href.replace(/\/+$/, ''),
+      model,
+      allowRemote: options.allowRemoteEmbeddings === true,
+      docPrefix: prefixes.docPrefix,
+      queryPrefix: prefixes.queryPrefix,
+      batchSize: DEFAULTS.embeddingBatchSize,
+      batchTimeoutMs: DEFAULTS.embeddingBatchTimeoutMs,
+      queryTimeoutMs: DEFAULTS.embeddingQueryTimeoutMs,
+    },
+    logLevel: options.logLevel ?? DEFAULTS.logLevel,
+    check: options.check === true,
+  };
+}
+
+/**
  * Full configuration: parses, validates and resolves the vault path.
  *
  * @param {string[]} argv
@@ -322,57 +393,5 @@ async function realpathLoose(abs) {
  */
 export async function loadConfig(argv, env = {}) {
   const { options } = parseCli(argv, env);
-  if (!options.vault) {
-    throw usage('no vault path given. Pass it as the first argument or set VAULT_GRAPH_VAULT');
-  }
-
-  let vaultRoot;
-  try {
-    vaultRoot = await fs.realpath(path.resolve(options.vault));
-    const stat = await fs.stat(vaultRoot);
-    if (!stat.isDirectory()) throw usage('vault path is not a directory');
-  } catch (err) {
-    if (err instanceof VaultError) throw err;
-    throw usage('vault path does not exist or cannot be read');
-  }
-
-  // The URL is validated even when embeddings are off, so a risky setting never goes unnoticed.
-  const url = checkEmbeddingsUrl(options.ollamaUrl, options.allowRemoteEmbeddings);
-
-  /** @type {string|null} */
-  let cacheDir = null;
-  if (options.cache) {
-    const base = options.cacheDir ? path.resolve(options.cacheDir) : defaultCacheBase(env);
-    const realBase = await realpathLoose(base);
-    if (realBase === vaultRoot || realBase.startsWith(vaultRoot + path.sep)) {
-      throw usage('cache directory must not be inside the vault');
-    }
-    cacheDir = path.join(realBase, vaultHash(vaultRoot));
-  }
-
-  const prefixes = embeddingPrefixes(options.embeddingModel);
-  return {
-    vaultRoot,
-    vaultName: path.basename(vaultRoot),
-    allowWrite: options.allowWrite,
-    ignore: options.ignore,
-    maxFileSize: options.maxFileSize,
-    maxNotes: options.maxNotes,
-    maxOutputChars: options.maxOutputChars,
-    cacheDir,
-    watch: options.watch,
-    embeddings: {
-      enabled: options.embeddings,
-      url: url.href.replace(/\/+$/, ''),
-      model: options.embeddingModel,
-      allowRemote: options.allowRemoteEmbeddings,
-      docPrefix: prefixes.docPrefix,
-      queryPrefix: prefixes.queryPrefix,
-      batchSize: DEFAULTS.embeddingBatchSize,
-      batchTimeoutMs: DEFAULTS.embeddingBatchTimeoutMs,
-      queryTimeoutMs: DEFAULTS.embeddingQueryTimeoutMs,
-    },
-    logLevel: options.logLevel,
-    check: options.check,
-  };
+  return buildConfig(options, env);
 }
