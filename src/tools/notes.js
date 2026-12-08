@@ -370,7 +370,7 @@ export function registerNoteTools(server, ctx) {
           .union([z.string().max(1000), z.number(), z.boolean()])
           .transform((value) => String(value))
           .optional()
-          .describe('Value to compare with. A number or boolean is accepted and compared as text: 3, true.'),
+          .describe('Value to compare with. Numbers and booleans are compared as text.'),
         modified_after: z
           .string()
           .max(40)

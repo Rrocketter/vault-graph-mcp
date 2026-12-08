@@ -214,7 +214,7 @@ export function handler(ctx, name, fn) {
  * @param {boolean} def default value
  */
 export function flag(def) {
-  return z.preprocess((value) => (value === 'true' ? true : value === 'false' ? false : value), z.boolean()).default(def);
+  return z.preprocess((value) => (value === 'true' ? true : value === 'false' ? false : value), z.boolean().default(def));
 }
 
 /** Shared zod fragments for tool input schemas. */

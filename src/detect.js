@@ -212,7 +212,11 @@ export async function resolveVault(options, env, cwd, platform, home, log = {}) 
       throw new VaultError('INVALID_ARGUMENT', `vault path from ${from} is an unexpanded placeholder: the MCP client did not fill in the vault setting`);
     }
     const value = cleanValue(raw);
-    if (value !== undefined) explicit.push([value, from, source]);
+    if (value !== undefined) {
+      // The first source with a value decides. Later sources are not looked at.
+      explicit.push([value, from, source]);
+      break;
+    }
   }
   if (explicit.length > 0) {
     const [value, from, source] = explicit[0];

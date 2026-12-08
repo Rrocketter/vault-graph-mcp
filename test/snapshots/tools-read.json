@@ -106,6 +106,7 @@
         },
         "include_frontmatter": {
           "description": "Include the parsed frontmatter in the metadata of the first page.",
+          "default": true,
           "type": "boolean"
         }
       },
@@ -133,6 +134,7 @@
         },
         "recursive": {
           "description": "Include notes in subfolders.",
+          "default": true,
           "type": "boolean"
         },
         "tag": {
@@ -168,7 +170,7 @@
           ]
         },
         "property_value": {
-          "description": "Value to compare with. A number or boolean is accepted and compared as text: 3, true.",
+          "description": "Value to compare with. Numbers and booleans are compared as text.",
           "anyOf": [
             {
               "type": "string",
@@ -256,6 +258,7 @@
         },
         "context": {
           "description": "Include up to 2 linking lines per backlink.",
+          "default": true,
           "type": "boolean"
         },
         "limit": {
@@ -403,6 +406,7 @@
         },
         "directed": {
           "description": "Follow links only in their own direction.",
+          "default": false,
           "type": "boolean"
         },
         "max_hops": {
@@ -451,6 +455,7 @@
         },
         "exclude_linked": {
           "description": "Leave out notes that already link to or from this note.",
+          "default": false,
           "type": "boolean"
         }
       },

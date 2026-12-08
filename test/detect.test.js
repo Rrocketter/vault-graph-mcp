@@ -176,6 +176,9 @@ describe('resolveVault, in order', () => {
       resolveVault({}, { VAULT_GRAPH_VAULT: '${user_config.vault_path}', VAULT_PATH: b }, cwdVault, 'darwin', home),
       (/** @type {any} */ err) => err.code === 'INVALID_ARGUMENT' && /VAULT_GRAPH_VAULT is an unexpanded placeholder/.test(err.message),
     );
+    // A valid path from a higher source wins, whatever a lower source holds.
+    const fromArgument = await resolveVault({ vault: b, vaultSource: 'argument' }, { VAULT_GRAPH_VAULT: '${user_config.vault_path}' }, emptyCwd, 'darwin', home);
+    assert.equal(fromArgument?.path, b);
     assert.equal(await resolveVault({}, { VAULT_GRAPH_VAULT: '  ', VAULT_PATH: '' }, emptyCwd, 'darwin', home), null);
   });
   it('an explicit path that does not exist throws, names its source and never falls through', async () => {
