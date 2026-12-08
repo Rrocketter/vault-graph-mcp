@@ -634,7 +634,7 @@ Threats considered: a model that sends hostile or mistaken arguments, a vault th
 | Writes | Off by default, flag only. No delete, no rename, no overwrite of whole files by `create_note`. Atomic replace with a conflict check. `update_frontmatter` refuses what it cannot edit without loss. |
 | Network | The only outbound requests go to the configured embedding URL. Loopback only unless `--allow-remote-embeddings`. `redirect: 'error'`. `--no-embeddings` removes all network use. No telemetry, no update checks. |
 | Cache | Outside the vault. Directory mode `0700`, files `0600`. It holds derived note data (terms, headings, link targets, frontmatter, vectors), so it is as sensitive as the vault. The README says so and says how to delete it. |
-| Logs and errors | stderr only. No note text. Error messages use vault-relative ids, never absolute paths. A `NOTE_NOT_FOUND` or `AMBIGUOUS_NOTE` message quotes the reference the caller sent (cleaned per 7.2 and cut to 120 characters). That is the caller's own text. The server never adds a path of its own. |
+| Logs and errors | stderr only. No note text. Error messages use vault-relative ids, never absolute paths. A message may quote text that the caller sent in an argument (a note reference, a heading, a tag, a path for a new note), cut to a bounded length. That is the caller's own text. The server never adds a path of its own. |
 | Prompt injection | Note text is untrusted data. The server cannot neutralise it. The server instructions and the README state that tool output must be treated as data. |
 | Dependencies | Two runtime dependencies. No install scripts. No dynamic code evaluation. |
 

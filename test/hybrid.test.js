@@ -605,6 +605,41 @@ describe('relatedNotes', () => {
     }
   });
 
+  it('filters the vector list as well, and uses the graph alone when no candidate has a vector', async () => {
+    const ollama = await startFakeOllama({ embed: keywordEmbed, dim: 16 });
+    const ctx = await openContext(FIXTURE_VAULT, { embeddings: { url: ollama.url } });
+    try {
+      const unlinked = await relatedNotes(ctx, ID.SN, { excludeLinked: true });
+      assert.equal(unlinked.method, 'graph+semantic');
+      assert.equal(unlinked.notice, undefined);
+      assert.ok(unlinked.hits.length > 0);
+      assert.ok(unlinked.hits.some((h) => typeof h.cosine === 'number'), 'vector hits are still used');
+      for (const hit of unlinked.hits) {
+        assert.ok(!direct(ID.SN).has(hit.id), `${hit.id} is linked to the start note`);
+        assert.equal(hit.linked, null);
+      }
+      const all = await relatedNotes(ctx, ID.SN);
+      assert.deepEqual(
+        unlinked.hits.map((h) => h.id).sort(byCodePoint),
+        all.hits.map((h) => h.id).filter((id) => !direct(ID.SN).has(id)).sort(byCodePoint),
+        'with fewer than 50 candidates the same notes are returned as before',
+      );
+
+      const people = await relatedNotes(ctx, ID.AS, { filter: (/** @type {string} */ id) => id.startsWith('People/') });
+      assert.equal(people.method, 'graph+semantic');
+      assert.deepEqual(people.hits.map((h) => h.id).sort(byCodePoint), [ID.JW, ID.MO].sort(byCodePoint));
+
+      const none = await relatedNotes(ctx, ID.SN, { filter: () => false });
+      assert.equal(none.method, 'graph');
+      assert.deepEqual(none.hits, []);
+      assert.equal(none.notice, undefined, 'an empty filter result is not an embedding problem');
+      assert.equal(none.semantic.status, 'ready');
+    } finally {
+      await closeCtx(ctx);
+      await ollama.close();
+    }
+  });
+
   it('is exposed by the related tool with folder and exclude_linked', async () => {
     const ctx = await openContext(FIXTURE_VAULT);
     const client = await connectClient(ctx);
