@@ -603,11 +603,12 @@ export class VaultIndex extends EventEmitter {
 
   /**
    * @param {string} ref path, bare name, alias, title or `[[wikilink]]`
+   * @param {{ strict?: boolean }} [options] `strict`: a path or a unique file name only (write tools)
    * @returns {NoteRecord}
    * @throws {VaultError} NOTE_NOT_FOUND, AMBIGUOUS_NOTE, INVALID_PATH
    */
-  get(ref) {
-    const id = this.resolver.resolveRef(ref);
+  get(ref, options) {
+    const id = this.resolver.resolveRef(ref, options);
     const note = this.notes.get(id);
     if (!note) throw new VaultError('NOTE_NOT_FOUND', `No note matches "${String(ref).slice(0, 120)}".`, { suggestions: [] });
     return note;

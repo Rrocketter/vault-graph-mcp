@@ -465,7 +465,7 @@ describe('VaultIndex: cache', () => {
 
       const file = path.join(cacheDir, 'index.json');
       const saved = JSON.parse(await fs.readFile(file, 'utf8'));
-      assert.equal(saved.schema, 1);
+      assert.equal(saved.schema, 2);
       assert.equal(saved.configHash, indexConfigHash(first.config));
       assert.equal(typeof saved.savedAt, 'number');
       assert.equal(saved.notes.length, 17);
@@ -575,7 +575,7 @@ describe('VaultIndex: cache', () => {
         JSON.stringify({ ...JSON.parse(good), schema: 999 }),
         JSON.stringify({ ...JSON.parse(good), configHash: '0000000000000000' }),
         JSON.stringify({ ...JSON.parse(good), notes: 'nope' }),
-        JSON.stringify({ schema: 1, configHash: indexConfigHash(config), savedAt: 1, notes: [null, 7, { id: 5 }, {}] }),
+        JSON.stringify({ schema: 2, configHash: indexConfigHash(config), savedAt: 1, notes: [null, 7, { id: 5 }, {}] }),
       ];
       for (const [i, text] of variants.entries()) {
         await fs.writeFile(file, text);

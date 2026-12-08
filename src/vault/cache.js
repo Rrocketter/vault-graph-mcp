@@ -12,7 +12,8 @@ import { atomicWrite, sha256Hex } from '../util/fsx.js';
 
 /** @typedef {import('./index.js').NoteRecord} NoteRecord */
 
-export const CACHE_SCHEMA = 1;
+/** Bump whenever the parser, the tokenizer or the record shape changes what a cached record holds. */
+export const CACHE_SCHEMA = 2;
 const INDEX_FILE = 'index.json';
 
 /**

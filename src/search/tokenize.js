@@ -2,13 +2,15 @@
  * Tokenizer shared by indexing and querying. No stop words, no stemming.
  */
 
-export const TOKENIZER_VERSION = 1;
+export const TOKENIZER_VERSION = 2;
 
-const RUN_RE = /[\p{L}\p{N}]+/gu;
+const RUN_RE = /[\p{L}\p{N}\p{M}]+/gu;
 const CJK_CLASS = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}';
 const CJK_TEST = new RegExp(`[${CJK_CLASS}]`, 'u');
 const CJK_SPLIT = new RegExp(`[${CJK_CLASS}]+|[^${CJK_CLASS}]+`, 'gu');
-const MARKS_RE = /\p{M}+/gu;
+// Accents of Latin, Greek and Cyrillic letters. Marks of other scripts (Indic vowel signs,
+// Japanese voicing marks, Arabic and Hebrew points) are part of the word and stay.
+const MARKS_RE = /[\u0300-\u036f]+/g;
 const DIGIT_RE = /^\p{N}$/u;
 const MAX_TOKEN_LENGTH = 40;
 
@@ -18,7 +20,8 @@ const MAX_TOKEN_LENGTH = 40;
  * @returns {string}
  */
 export function foldText(text) {
-  // NFKD splits accents off, the marks are dropped, and NFC puts Hangul syllables back together.
+  // NFKD splits accents off, the accent marks are dropped, and NFC puts Hangul syllables and
+  // every other composed character back together.
   return String(text).normalize('NFKD').replace(MARKS_RE, '').normalize('NFC').toLowerCase();
 }
 

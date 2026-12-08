@@ -14,8 +14,8 @@ import { ID } from './fixture-facts.js';
 const doc = (fields) => buildDoc({ name: '', headings: '', tags: '', body: '', ...fields });
 
 describe('tokenize', () => {
-  it('has version 1', () => {
-    assert.equal(TOKENIZER_VERSION, 1);
+  it('has version 2', () => {
+    assert.equal(TOKENIZER_VERSION, 2);
   });
 
   it('lower-cases and splits on anything that is not a letter or a digit', () => {
@@ -31,6 +31,15 @@ describe('tokenize', () => {
     assert.deepEqual(tokenize('Café'), ['cafe']);
     assert.deepEqual(tokenize('ﬁne'), ['fine'], 'compatibility ligature');
     assert.deepEqual(tokenize('Ｈｅｌｌｏ'), ['hello'], 'full-width letters');
+  });
+
+  it('keeps the marks of scripts where they are part of the word', () => {
+    // Devanagari vowel signs: two different words stay different, short words survive.
+    assert.deepEqual(tokenize('किताब कतब की के नमस्ते'), ['किताब', 'कतब', 'की', 'के', 'नमस्ते']);
+    // Japanese voiced kana stay voiced, also from the half-width form.
+    assert.deepEqual(tokenize('ガ か が ｶﾞ'), ['ガ', 'か', 'が', 'ガ']);
+    // Accents of Greek and Cyrillic letters are still folded.
+    assert.deepEqual(tokenize('Ελληνικά ёлка'), ['ελληνικα', 'елка']);
   });
 
   it('keeps digits and drops other one-character tokens', () => {

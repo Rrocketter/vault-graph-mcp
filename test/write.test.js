@@ -499,11 +499,11 @@ describe('append_to_note', () => {
     );
   });
 
-  it('resolves the note like the read tools and refreshes the index', async () => {
+  it('resolves the note by path or file name and refreshes the index', async () => {
     const env = await writable();
     try {
       const before = await snapshot(env.vault.root);
-      const result = await callJson(env.client, 'append_to_note', { note: 'Mira', content: 'Also mentors [[Orphan Note]]. Keyword: marmoset. #mentor' });
+      const result = await callJson(env.client, 'append_to_note', { note: 'Mira Okafor', content: 'Also mentors [[Orphan Note]]. Keyword: marmoset. #mentor' });
       assert.equal(result.id, ID.MO);
       assert.deepEqual(diff(before, await snapshot(env.vault.root)), { added: [], removed: [], changed: [ID.MO] });
       assert.ok((await env.read(ID.MO)).endsWith('[[Jonas Weller]].\nAlso mentors [[Orphan Note]]. Keyword: marmoset. #mentor\n'));
@@ -514,6 +514,35 @@ describe('append_to_note', () => {
       assert.deepEqual(section, { id: ID.TC, appended: true, bytes: Buffer.byteLength(await env.read(ID.TC)), section: 'Design' });
       assert.ok((await env.read(ID.TC)).includes('[noise](../Concepts/Signal%20Noise.md) note.\nChecked by [[Mira]].\n\n## Open questions'));
       assert.ok((await callJson(env.client, 'outlinks', { note: ID.TC })).items.some((/** @type {any} */ i) => i.id === ID.MO));
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('does not let a note take over a write through an alias or a title', async () => {
+    const env = await writable({
+      files: {
+        'Clippings/Web Article.md': '---\naliases: [Inbox, Daily Log]\ntitle: Todo\n---\nclipped text\n',
+        'C.md': 'c\n',
+        'C# Notes.md': 'notes\n',
+      },
+    });
+    try {
+      const before = await snapshot(env.vault.root);
+      for (const note of ['Inbox', 'Daily Log', 'Todo']) {
+        const err = await callError(env.client, 'append_to_note', { note, content: 'x' });
+        assert.equal(err.code, 'NOTE_NOT_FOUND', note);
+        assert.deepEqual(err.suggestions, ['Clippings/Web Article.md'], note);
+        assert.equal((await callError(env.client, 'update_frontmatter', { note, set: { a: 1 } })).code, 'NOTE_NOT_FOUND', note);
+      }
+      assert.deepEqual(diff(before, await snapshot(env.vault.root)), { added: [], removed: [], changed: [] });
+      // Reading through the alias still works, and the file name is a valid write target.
+      assert.equal((await callJson(env.client, 'backlinks', { note: 'Inbox' })).note.id, 'Clippings/Web Article.md');
+      assert.equal((await callJson(env.client, 'append_to_note', { note: 'Web Article', content: 'x' })).id, 'Clippings/Web Article.md');
+      // A file name with "#" is the target, not the note named by the text before it.
+      assert.equal((await callJson(env.client, 'append_to_note', { note: 'C# Notes', content: 'APPENDED' })).id, 'C# Notes.md');
+      assert.equal(await env.read('C.md'), 'c\n');
+      assert.equal(await env.read('C# Notes.md'), 'notes\nAPPENDED\n');
     } finally {
       await env.close();
     }

@@ -1,7 +1,8 @@
 /**
  * Note parser: masking of non-prose spans, headings, links, tags, sections.
  *
- * Everything here is linear in the input size. Patterns avoid nested
+ * Everything here is linear in the input size, and the lists a note can
+ * produce (links, aliases, tags) are capped. Patterns avoid nested
  * quantifiers over overlapping classes, and very long lines are skipped for
  * link and tag extraction.
  */
@@ -31,15 +32,22 @@ import { parseFrontmatter } from './frontmatter.js';
  * @property {string[]} fmWarnings
  * @property {Heading[]} headings
  * @property {RawLink[]} links
+ * @property {number} linksDropped links left out because the note has more than the per-note limit
  * @property {number} wordCount
  * @property {number} bodyOffset
  * @property {{ name: string, headings: string, tags: string, body: string }} fields
  */
 
 export const MAX_LINE_LENGTH = 20000;
+/** Per-note limits. What is over a limit is left out of the index. */
+export const MAX_LINKS_PER_NOTE = 5000;
+export const MAX_ALIASES = 200;
+export const MAX_ALIAS_LENGTH = 200;
+export const MAX_TAGS = 500;
+const FM_LINK_DEPTH = 6;
 
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const FENCE_OPEN_RE = /^(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^(`{3,}|~{3,})[ \t]*$/;
 const SPECIAL_RE = /`+|<!--|%%/g;
 const HEADING_MARK_RE = /^ {0,3}#{1,6}[ \t]/;
 const HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.*)$/;
@@ -65,17 +73,47 @@ export function findFences(text) {
   const ranges = [];
   if (!text.includes('```') && !text.includes('~~~')) return ranges;
   let pos = 0;
-  /** @type {{ ch: string, len: number, start: number }|null} */
+  /** @type {{ ch: string, len: number, start: number, quoted: boolean }|null} */
   let open = null;
   while (pos <= text.length) {
     let end = text.indexOf('\n', pos);
     if (end === -1) end = text.length;
-    // Only lines that can be a fence are looked at more closely.
+    // Container prefix: indentation and blockquote markers. A fence inside a
+    // list item or a callout is indented or prefixed with ">".
     let i = pos;
-    while (i < end && i - pos < 3 && text[i] === ' ') i++;
+    let quoted = false;
+    while (i < end) {
+      const c = text[i];
+      if (c === ' ' || c === '\t') i++;
+      else if (c === '>') {
+        quoted = true;
+        i++;
+      } else break;
+    }
+    if (open && open.quoted && !quoted) {
+      // The blockquote ended, and the fence with it.
+      ranges.push([open.start, Math.max(open.start, pos - 1)]);
+      open = null;
+    }
+    if (!open && i < end) {
+      // An opening fence may follow a list marker: "- ```js".
+      let j = i;
+      const c = text[j];
+      if (c === '-' || c === '*' || c === '+') j++;
+      else {
+        while (j < end && j - i < 9 && text[j] >= '0' && text[j] <= '9') j++;
+        if (j > i && (text[j] === '.' || text[j] === ')')) j++;
+        else j = i;
+      }
+      if (j > i && j < end && (text[j] === ' ' || text[j] === '\t')) {
+        while (j < end && (text[j] === ' ' || text[j] === '\t')) j++;
+        const next = text[j];
+        if (next === '`' || next === '~') i = j;
+      }
+    }
     const ch = text[i];
     if ((ch === '`' || ch === '~') && end - pos <= MAX_LINE_LENGTH) {
-      let line = text.slice(pos, end);
+      let line = text.slice(i, end);
       if (line.endsWith('\r')) line = line.slice(0, -1);
       if (open) {
         const m = FENCE_CLOSE_RE.exec(line);
@@ -85,7 +123,7 @@ export function findFences(text) {
         }
       } else {
         const m = FENCE_OPEN_RE.exec(line);
-        if (m && !(m[1][0] === '`' && m[2].includes('`'))) open = { ch: m[1][0], len: m[1].length, start: pos };
+        if (m && !(m[1][0] === '`' && m[2].includes('`'))) open = { ch: m[1][0], len: m[1].length, start: pos, quoted };
       }
     }
     if (end === text.length) break;
@@ -298,19 +336,83 @@ function safeDecode(s) {
 }
 
 /**
+ * Splits the inside of a `[[...]]` link.
+ * @param {string} inner
+ * @returns {{ target: string, heading: string|null, block: string|null, alias: string|null }|null} null for an empty link
+ */
+function splitWikiInner(inner) {
+  /** @type {string|null} */
+  let alias = null;
+  const pipe = inner.indexOf('|');
+  if (pipe !== -1) {
+    alias = inner.slice(pipe + 1).trim() || null;
+    inner = inner.slice(0, pipe > 0 && inner[pipe - 1] === '\\' ? pipe - 1 : pipe);
+  }
+  /** @type {string|null} */
+  let heading = null;
+  /** @type {string|null} */
+  let block = null;
+  const hash = inner.indexOf('#');
+  let target = inner;
+  if (hash !== -1) {
+    target = inner.slice(0, hash);
+    const sub = inner.slice(hash + 1).trim();
+    if (sub.startsWith('^')) block = sub.slice(1).trim() || null;
+    else heading = sub || null;
+  }
+  target = target.trim();
+  if (target === '' && heading === null && block === null) return null;
+  return { target, heading, block, alias };
+}
+
+/**
+ * Wikilinks in frontmatter string values, such as `up: "[[Parent]]"`. The
+ * frontmatter reader also returns an unquoted `[[Parent]]` as a string, so
+ * that form is collected too.
+ *
+ * @param {unknown} value parsed frontmatter value
+ * @param {string} fmText the frontmatter block as written, used to find the line of each link
+ * @param {Array<RawLink & { at: number }>} out
+ * @param {{ from: number }} state search position in `fmText`
+ * @param {number} depth
+ */
+function collectFrontmatterLinks(value, fmText, out, state, depth) {
+  if (out.length > MAX_LINKS_PER_NOTE) return;
+  if (typeof value === 'string') {
+    if (!value.includes('[[') || value.length > MAX_LINE_LENGTH) return;
+    const re = new RegExp(WIKILINK_RE.source, 'g');
+    let m;
+    while ((m = re.exec(value)) !== null) {
+      const parts = splitWikiInner(m[2]);
+      if (!parts) continue;
+      let at = fmText.indexOf(m[0], state.from);
+      if (at === -1) at = fmText.indexOf(m[0]);
+      if (at === -1) at = Math.min(state.from, Math.max(0, fmText.length - 1));
+      else state.from = at + m[0].length;
+      out.push({ kind: 'wiki', ...parts, embed: false, line: 0, at });
+    }
+    return;
+  }
+  if (depth >= FM_LINK_DEPTH || value === null || typeof value !== 'object') return;
+  for (const item of Array.isArray(value) ? value : Object.values(value)) collectFrontmatterLinks(item, fmText, out, state, depth + 1);
+}
+
+/**
  * Parses one note.
  *
  * @param {string} text full file text, BOM already stripped
  * @param {string} id vault-relative POSIX path including `.md`
+ * @param {{ maxLinks?: number }} [options] `maxLinks`: per-note link limit (default MAX_LINKS_PER_NOTE)
  * @returns {ParsedNote} never throws
  */
-export function parseNote(text, id) {
+export function parseNote(text, id, options = {}) {
+  const maxLinks = Number.isInteger(options.maxLinks) && /** @type {number} */ (options.maxLinks) >= 0 ? /** @type {number} */ (options.maxLinks) : MAX_LINKS_PER_NOTE;
   const slash = id.lastIndexOf('/');
   const base = slash === -1 ? id : id.slice(slash + 1);
   const name = base.toLowerCase().endsWith('.md') ? base.slice(0, -3) : base;
   const folder = slash === -1 ? '' : id.slice(0, slash);
   try {
-    return parseNoteInner(typeof text === 'string' ? text : '', id, name, folder);
+    return parseNoteInner(typeof text === 'string' ? text : '', id, name, folder, maxLinks);
   } catch {
     return {
       id,
@@ -323,6 +425,7 @@ export function parseNote(text, id) {
       fmWarnings: ['note could not be parsed'],
       headings: [],
       links: [],
+      linksDropped: 0,
       wordCount: 0,
       bodyOffset: 0,
       fields: { name, headings: '', tags: '', body: '' },
@@ -335,9 +438,10 @@ export function parseNote(text, id) {
  * @param {string} id
  * @param {string} name
  * @param {string} folder
+ * @param {number} maxLinks
  * @returns {ParsedNote}
  */
-function parseNoteInner(text, id, name, folder) {
+function parseNoteInner(text, id, name, folder, maxLinks) {
   const { fm, bodyOffset, masked, headings: found, longLines } = scan(text);
 
   // Lines over the limit are left out of link and tag extraction.
@@ -357,34 +461,20 @@ function parseNoteInner(text, id, name, folder) {
   /** @type {Array<[number, number]>} spans hidden from tag extraction */
   const hidden = [];
 
+  // Links in properties come first: the frontmatter block is before the body.
+  if (bodyOffset > 0 && fm.data && typeof fm.data === 'object') {
+    const fmText = text.slice(0, bodyOffset);
+    if (fmText.includes('[[')) collectFrontmatterLinks(fm.data, fmText, links, { from: 0 }, 0);
+  }
+
   if (prose.includes('[[')) {
     WIKILINK_RE.lastIndex = 0;
     let m;
     while ((m = WIKILINK_RE.exec(prose)) !== null) {
       hidden.push([m.index, m.index + m[0].length]);
-      let inner = m[2];
-      /** @type {string|null} */
-      let alias = null;
-      const pipe = inner.indexOf('|');
-      if (pipe !== -1) {
-        alias = inner.slice(pipe + 1).trim() || null;
-        inner = inner.slice(0, pipe > 0 && inner[pipe - 1] === '\\' ? pipe - 1 : pipe);
-      }
-      /** @type {string|null} */
-      let heading = null;
-      /** @type {string|null} */
-      let block = null;
-      const hash = inner.indexOf('#');
-      let target = inner;
-      if (hash !== -1) {
-        target = inner.slice(0, hash);
-        const sub = inner.slice(hash + 1).trim();
-        if (sub.startsWith('^')) block = sub.slice(1).trim() || null;
-        else heading = sub || null;
-      }
-      target = target.trim();
-      if (target === '' && heading === null && block === null) continue;
-      links.push({ kind: 'wiki', target, heading, block, alias, embed: m[1] === '!', line: 0, at: m.index });
+      const parts = splitWikiInner(m[2]);
+      if (!parts) continue;
+      links.push({ kind: 'wiki', ...parts, embed: m[1] === '!', line: 0, at: m.index });
     }
   }
 
@@ -431,6 +521,8 @@ function parseNoteInner(text, id, name, folder) {
 
   // Line numbers, in one forward pass.
   links.sort((a, b) => a.at - b.at);
+  const linksDropped = Math.max(0, links.length - maxLinks);
+  if (linksDropped > 0) links.length = maxLinks;
   let line = 1;
   let cursor = 0;
   /** @type {RawLink[]} */
@@ -471,7 +563,7 @@ function parseNoteInner(text, id, name, folder) {
     }
     TAG_RE.lastIndex = 0;
     let m;
-    while ((m = TAG_RE.exec(tagText)) !== null) {
+    while (tagSet.size < MAX_TAGS && (m = TAG_RE.exec(tagText)) !== null) {
       const tag = normalizeTag(m[1]);
       if (tag) tagSet.add(tag);
     }
@@ -479,14 +571,20 @@ function parseNoteInner(text, id, name, folder) {
 
   const data = fm.data;
   for (const raw of toStringList(fmGet(data, ['tags', 'tag']), /[,\s]+/)) {
+    if (tagSet.size >= MAX_TAGS) break;
     const tag = normalizeTag(raw);
     if (tag) tagSet.add(tag);
   }
   const tags = [...tagSet].sort();
 
+  /** @type {string[]} */
   const aliases = [];
+  const aliasSeen = new Set();
   for (const alias of toStringList(fmGet(data, ['aliases', 'alias']), /,/)) {
-    if (!aliases.includes(alias)) aliases.push(alias);
+    if (aliases.length >= MAX_ALIASES) break;
+    if (alias.length > MAX_ALIAS_LENGTH || aliasSeen.has(alias)) continue;
+    aliasSeen.add(alias);
+    aliases.push(alias);
   }
 
   const headings = found.map(({ level, text: t, line: l }) => ({ level, text: t, line: l }));
@@ -509,6 +607,7 @@ function parseNoteInner(text, id, name, folder) {
     fmWarnings: fm.warnings,
     headings,
     links: rawLinks,
+    linksDropped,
     wordCount: words ? words.length : 0,
     bodyOffset,
     fields: {

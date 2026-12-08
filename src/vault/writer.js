@@ -152,14 +152,14 @@ export async function createNote(ctx, { path: wanted, content = '', frontmatter 
  * Appends text to the end of a note, or to the end of one section.
  *
  * @param {Ctx} ctx
- * @param {{ id: string, content: string, heading?: string }} input `id`: note id or any note reference
+ * @param {{ id: string, content: string, heading?: string }} input `id`: note path or unique file name. Aliases and titles are refused
  * @returns {Promise<{ id: string, bytes: number, section: string|null }>}
  * @throws {VaultError} WRITE_DISABLED, NOTE_NOT_FOUND, HEADING_NOT_FOUND, FILE_TOO_LARGE, CONFLICT
  */
 export async function appendToNote(ctx, { id: reference, content, heading }) {
   assertWritable(ctx);
   if (typeof content !== 'string' || content === '') throw new VaultError('INVALID_ARGUMENT', 'Content to append is empty');
-  const id = ctx.index.get(reference).id;
+  const id = ctx.index.get(reference, { strict: true }).id;
   const wantSection = typeof heading === 'string' && heading.trim() !== '';
 
   const done = await replaceNote(ctx, id, (text) => {
@@ -199,7 +199,7 @@ export async function appendToNote(ctx, { id: reference, content, heading }) {
  * Sets or removes top-level frontmatter keys.
  *
  * @param {Ctx} ctx
- * @param {{ id: string, set?: Record<string, unknown>, remove?: string[] }} input `id`: note id or any note reference
+ * @param {{ id: string, set?: Record<string, unknown>, remove?: string[] }} input `id`: note path or unique file name. Aliases and titles are refused
  * @returns {Promise<{ id: string, bytes: number, frontmatter: Record<string, unknown>, set: string[], removed: string[] }>}
  * @throws {VaultError} WRITE_DISABLED, NOTE_NOT_FOUND, INVALID_ARGUMENT, FRONTMATTER_UNSUPPORTED, FILE_TOO_LARGE, CONFLICT
  */
@@ -212,7 +212,7 @@ export async function updateFrontmatter(ctx, { id: reference, set = {}, remove =
   }
   const both = setKeys.filter((key) => removeKeys.includes(key));
   if (both.length > 0) throw new VaultError('INVALID_ARGUMENT', `A key cannot be in both "set" and "remove": ${both.slice(0, 5).join(', ')}`);
-  const id = ctx.index.get(reference).id;
+  const id = ctx.index.get(reference, { strict: true }).id;
 
   const done = await replaceNote(ctx, id, (text) => {
     const before = parseFrontmatter(text);

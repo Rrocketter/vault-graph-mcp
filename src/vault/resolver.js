@@ -21,6 +21,10 @@ function byCodePoint(a, b) {
 }
 
 /**
+ * Adds `id` to the list of `key`. Every caller adds all entries of one id
+ * to a map before it moves to the next id, so a repeat can only be the last
+ * element. That keeps this constant-time for keys that many notes share.
+ *
  * @param {Map<string, string[]>} map
  * @param {string} key
  * @param {string} id
@@ -29,8 +33,22 @@ function push(map, key, id) {
   if (key === '') return;
   const list = map.get(key);
   if (list) {
-    if (!list.includes(id)) list.push(id);
+    if (list[list.length - 1] !== id) list.push(id);
   } else map.set(key, [id]);
+}
+
+/**
+ * @param {string} a folder path
+ * @param {string} b folder path
+ * @returns {number} number of leading path segments the two folders share
+ */
+function sharedSegments(a, b) {
+  if (a === '' || b === '') return 0;
+  const left = a.split('/');
+  const right = b.split('/');
+  let n = 0;
+  while (n < left.length && n < right.length && left[n] === right[n]) n++;
+  return n;
 }
 
 export class LinkResolver {
@@ -103,8 +121,9 @@ export class LinkResolver {
   }
 
   /**
-   * Tie-break for several candidates: same folder as the source, fewest path
-   * segments, shortest id, smallest id.
+   * Tie-break for several candidates: same folder as the source, then the
+   * folder that shares the longest leading path with the source folder, then
+   * fewest path segments, shortest id, smallest id.
    * @param {string[]} candidates
    * @param {string} sourceFolder
    * @returns {string}
@@ -112,7 +131,22 @@ export class LinkResolver {
   pick(candidates, sourceFolder) {
     if (candidates.length === 1) return candidates[0];
     let pool = candidates.filter((id) => this.folders.get(id) === sourceFolder);
-    if (pool.length === 0) pool = candidates;
+    if (pool.length === 0) {
+      pool = candidates;
+      if (sourceFolder !== '') {
+        let most = 0;
+        /** @type {string[]} */
+        let nearest = [];
+        for (const id of candidates) {
+          const shared = sharedSegments(this.folders.get(id) ?? '', sourceFolder);
+          if (shared > most) {
+            most = shared;
+            nearest = [id];
+          } else if (shared === most && most > 0) nearest.push(id);
+        }
+        if (nearest.length > 0) pool = nearest;
+      }
+    }
     let best = pool[0];
     let bestSegments = best.split('/').length;
     for (let i = 1; i < pool.length; i++) {
@@ -141,9 +175,11 @@ export class LinkResolver {
     const sourceFolder = this.folders.get(sourceId) ?? (sourceId.includes('/') ? sourceId.slice(0, sourceId.lastIndexOf('/')) : '');
 
     // Plain wikilinks do not depend on the source note until a tie has to be broken.
+    // A target with a path can be relative to the source folder, so its cache key holds that folder.
     const cacheable = link.kind !== 'md';
+    const cacheKey = raw.includes('/') || raw.includes('\\') ? `${sourceFolder}\n${raw}` : raw;
     if (cacheable) {
-      const known = this.wikiCache.get(raw);
+      const known = this.wikiCache.get(cacheKey);
       if (known) {
         if (known.candidates) {
           const to = this.pick(known.candidates, sourceFolder);
@@ -159,7 +195,7 @@ export class LinkResolver {
     if (NON_ASCII_RE.test(target)) target = target.normalize('NFC');
     if (target.length >= 3 && target.slice(-3).toLowerCase() === '.md') target = target.slice(0, -3);
     if (target === '') {
-      if (cacheable) this.wikiCache.set(raw, { candidates: null, status: 'self' });
+      if (cacheable) this.wikiCache.set(cacheKey, { candidates: null, status: 'self' });
       return { to: sourceId, status: 'self', ambiguous: false };
     }
     const dotted = target.startsWith('./') || target.startsWith('../');
@@ -167,7 +203,7 @@ export class LinkResolver {
 
     /** @param {string[]} candidates */
     const done = (candidates) => {
-      if (remember) this.wikiCache.set(raw, { candidates, status: null });
+      if (remember) this.wikiCache.set(cacheKey, { candidates, status: null });
       const to = this.pick(candidates, sourceFolder);
       return { to, status: /** @type {'note'|'self'} */ (to === sourceId ? 'self' : 'note'), ambiguous: candidates.length > 1 };
     };
@@ -182,7 +218,7 @@ export class LinkResolver {
           break;
         }
       }
-      if (remember) this.wikiCache.set(raw, { candidates: null, status });
+      if (remember) this.wikiCache.set(cacheKey, { candidates: null, status });
       return { to: null, status, ambiguous: false };
     };
 
@@ -214,6 +250,11 @@ export class LinkResolver {
     if (exact) return done(exact);
 
     const hasSlash = targetKey.includes('/');
+    // A wikilink with a path, read from the folder of the source note ("[[Sub/Note]]" next to "Sub/").
+    if (hasSlash && link.kind !== 'md' && sourceFolder !== '') {
+      const near = this.byPath.get(lowerKey(`${sourceFolder}/${target}`));
+      if (near) return done(near);
+    }
     let candidates = hasSlash ? this.suffixMatches(targetKey) : (this.byName.get(targetKey) ?? []);
     if (candidates.length === 0 && !hasSlash) candidates = this.byAlias.get(targetKey) ?? [];
     if (candidates.length > 0) return done(candidates);
@@ -223,14 +264,17 @@ export class LinkResolver {
   /**
    * Cleans a reference given by a caller.
    * @param {string} ref
+   * @param {boolean} [cut] remove everything from the first `|` or `#` (alias and subpath of a link)
    * @returns {string}
    */
-  static cleanRef(ref) {
+  static cleanRef(ref, cut = true) {
     let s = String(ref).trim();
     const wrapped = /^!?\[\[([\s\S]*)\]\]$/.exec(s);
     if (wrapped) s = wrapped[1];
-    const cut = s.search(/[|#]/);
-    if (cut !== -1) s = s.slice(0, cut);
+    if (cut) {
+      const at = s.search(/[|#]/);
+      if (at !== -1) s = s.slice(0, at);
+    }
     s = s.trim().replace(/\\/g, '/');
     for (;;) {
       if (s.startsWith('./')) s = s.slice(2);
@@ -241,15 +285,48 @@ export class LinkResolver {
   }
 
   /**
+   * One lookup of a cleaned reference.
+   * @param {string} clean
+   * @param {boolean} strict only a path or a file name, never an alias or a title
+   * @returns {{ id: string }|{ candidates: string[] }|{ loose: string[] }|null}
+   *   `loose`: strict mode found nothing, but these notes match by alias or title
+   */
+  lookupRef(clean, strict) {
+    if (clean === '') return null;
+    if (this.ids.has(clean)) return { id: clean };
+    if (this.ids.has(`${clean}.md`)) return { id: `${clean}.md` };
+    const key = noteKey(clean);
+    /** @type {string[][]} */
+    const steps = [this.byPath.get(key) ?? [], key.includes('/') ? this.suffixMatches(key) : (this.byName.get(key) ?? [])];
+    if (!strict) steps.push(this.byAlias.get(key) ?? [], this.byTitle.get(key) ?? []);
+    for (const candidates of steps) {
+      if (candidates.length === 1) return { id: candidates[0] };
+      if (candidates.length > 1) return { candidates };
+    }
+    if (strict) {
+      const loose = [...new Set([...(this.byAlias.get(key) ?? []), ...(this.byTitle.get(key) ?? [])])];
+      if (loose.length > 0) return { loose };
+    }
+    return null;
+  }
+
+  /**
    * Resolves a note reference from a tool argument (spec section 7.2): a path,
    * a bare name, an alias, a title or a `[[wikilink]]`. Never guesses between
    * several candidates.
    *
+   * The whole reference is tried first, so a file name or a title that
+   * contains `#` or `|` is found. Only when that finds nothing is the part
+   * after the first `|` or `#` dropped, as in a link. In strict mode that cut
+   * is made only for a reference written as `[[...]]`.
+   *
    * @param {string} ref
+   * @param {{ strict?: boolean }} [options] `strict`: accept a path or a unique file name only.
+   *   Used by the write tools, so that a note cannot take over a write through an alias or a title.
    * @returns {string} note id
    * @throws {VaultError} NOTE_NOT_FOUND, AMBIGUOUS_NOTE, INVALID_PATH
    */
-  resolveRef(ref) {
+  resolveRef(ref, { strict = false } = {}) {
     if (typeof ref !== 'string') throw new VaultError('INVALID_PATH', 'Note reference must be a string');
     if (ref.includes('\0')) throw new VaultError('INVALID_PATH', 'Note reference contains a NUL character');
     if (ref.length > 512) throw new VaultError('INVALID_PATH', 'Note reference is longer than 512 characters');
@@ -258,30 +335,41 @@ export class LinkResolver {
     const raw = ref.trim();
     if (this.ids.has(raw)) return raw;
 
+    const whole = LinkResolver.cleanRef(ref, false);
     const clean = LinkResolver.cleanRef(ref);
-    if (clean === '') throw new VaultError('INVALID_PATH', 'Note reference is empty');
-    if (clean.split('/').includes('..')) throw new VaultError('INVALID_PATH', 'Note reference must not contain ".." segments');
+    if (whole === '' && clean === '') throw new VaultError('INVALID_PATH', 'Note reference is empty');
+    for (const form of [whole, clean]) {
+      if (form.split('/').includes('..')) throw new VaultError('INVALID_PATH', 'Note reference must not contain ".." segments');
+    }
 
-    if (this.ids.has(clean)) return clean;
-    if (this.ids.has(`${clean}.md`)) return `${clean}.md`;
-
-    const key = noteKey(clean);
-    /** @type {string[][]} */
-    const steps = [
-      this.byPath.get(key) ?? [],
-      key.includes('/') ? this.suffixMatches(key) : (this.byName.get(key) ?? []),
-      this.byAlias.get(key) ?? [],
-      this.byTitle.get(key) ?? [],
-    ];
-    const shown = clean.length > 120 ? `${clean.slice(0, 120)}...` : clean;
-    for (const candidates of steps) {
-      if (candidates.length === 1) return candidates[0];
-      if (candidates.length > 1) {
-        const sorted = [...candidates].sort(byCodePoint);
-        throw new VaultError('AMBIGUOUS_NOTE', `"${shown}" matches ${sorted.length} notes. Use one of the candidate paths.`, {
-          candidates: sorted.slice(0, 10),
-        });
+    // A write target is cut like a link only when it was written as a link. "Issue #42" must
+    // never end up as a write to the note "Issue".
+    const wrapped = /^!?\[\[[\s\S]*\]\]$/.test(raw);
+    const forms = whole === clean || (strict && !wrapped) ? [whole] : [whole, clean];
+    /** @type {string[]} */
+    let loose = [];
+    for (const form of forms) {
+      const found = this.lookupRef(form, strict);
+      if (!found) continue;
+      if ('id' in found) return found.id;
+      if ('loose' in found) {
+        loose = found.loose;
+        break;
       }
+      const shown = form.length > 120 ? `${form.slice(0, 120)}...` : form;
+      const sorted = [...found.candidates].sort(byCodePoint);
+      throw new VaultError('AMBIGUOUS_NOTE', `"${shown}" matches ${sorted.length} notes. Use one of the candidate paths.`, {
+        candidates: sorted.slice(0, 10),
+      });
+    }
+    const shown = whole.length > 120 ? `${whole.slice(0, 120)}...` : whole;
+    if (loose.length > 0) {
+      const sorted = [...new Set(loose)].sort(byCodePoint);
+      throw new VaultError(
+        'NOTE_NOT_FOUND',
+        `No note has the path or file name "${shown}". Write tools do not accept an alias or a title. Use the exact path of the note you mean.`,
+        { suggestions: sorted.slice(0, 10) },
+      );
     }
     throw new VaultError('NOTE_NOT_FOUND', `No note matches "${shown}".`, { suggestions: this.suggest(ref) });
   }

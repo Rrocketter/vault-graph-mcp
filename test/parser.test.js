@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { maskNonProse, normalizeTag, parseNote, findSection } from '../src/vault/parser.js';
+import { MAX_ALIASES, MAX_ALIAS_LENGTH, MAX_LINKS_PER_NOTE, MAX_TAGS, maskNonProse, normalizeTag, parseNote, findSection } from '../src/vault/parser.js';
 import { COMPANY_VAULT, FIXTURE_VAULT } from './helpers.js';
 import { ID } from './fixture-facts.js';
 
@@ -608,5 +608,96 @@ describe('findSection', () => {
     assert.ok(section);
     assert.equal(section.heading.line, 10);
     assert.ok(withFm.slice(section.start, section.end).startsWith('## Beta\nbeta text'));
+  });
+});
+
+describe('parseNote: fences inside containers', () => {
+  it('masks a fenced block that is indented under a list item', () => {
+    const parsed = parseNote('- step\n\n    ```bash\n    #include <x>\n    echo [[NotALink]] #nottag\n    ```\n- next [[Real]] #real\n', 'N.md');
+    assert.deepEqual(parsed.links.map((l) => [l.target, l.line]), [['Real', 7]]);
+    assert.deepEqual(parsed.tags, ['real']);
+  });
+
+  it('masks a tab-indented fence and a fence that starts on the list marker line', () => {
+    const text = '- ```js\n  [[No]] #no\n  ```\n[[Yes]]\n\t- x\n\n\t\t```\n\t\t[[No2]]\n\t\t```\n[[Yes2]]\n1. ~~~\n   [[No3]]\n   ~~~\n';
+    const parsed = parseNote(text, 'N.md');
+    assert.deepEqual(parsed.links.map((l) => l.target), ['Yes', 'Yes2']);
+    assert.deepEqual(parsed.tags, []);
+    assertMaskShape(text);
+  });
+
+  it('masks a fenced block inside a blockquote or a callout', () => {
+    const parsed = parseNote('> [!note]\n> ```js\n> const a = "#fff"; // [[NotALink]]\n> ```\n> after [[Real]] #kept\n', 'N.md');
+    assert.deepEqual(parsed.links.map((l) => l.target), ['Real']);
+    assert.deepEqual(parsed.tags, ['kept']);
+  });
+
+  it('ends an unclosed fence of a blockquote where the blockquote ends', () => {
+    const parsed = parseNote('> ```js\n> [[No]]\n\noutside [[Yes]] #yes\n', 'N.md');
+    assert.deepEqual(parsed.links.map((l) => l.target), ['Yes']);
+    assert.deepEqual(parsed.tags, ['yes']);
+  });
+
+  it('does not treat a list item with strikethrough or inline code as a fence', () => {
+    const parsed = parseNote('- ~~old~~ [[A]]\n- ```inline``` [[B]]\n- `x` [[C]]\n', 'N.md');
+    assert.deepEqual(parsed.links.map((l) => l.target), ['A', 'B', 'C']);
+  });
+});
+
+describe('parseNote: links in frontmatter', () => {
+  it('indexes wikilinks in property values, with the line of the property', () => {
+    const text = '---\nup: "[[Parent Note]]"\nrelated:\n  - "[[Sibling|Sib]]"\n  - "[[Folder/Other#Part]]"\nplain: text\n---\nbody [[Child]]\n';
+    const parsed = parseNote(text, 'T.md');
+    assert.deepEqual(
+      parsed.links.map((l) => [l.kind, l.target, l.heading, l.alias, l.embed, l.line]),
+      [
+        ['wiki', 'Parent Note', null, null, false, 2],
+        ['wiki', 'Sibling', null, 'Sib', false, 4],
+        ['wiki', 'Folder/Other', 'Part', null, false, 5],
+        ['wiki', 'Child', null, null, false, 8],
+      ],
+    );
+  });
+
+  it('finds no frontmatter link in a note without properties or without brackets', () => {
+    assert.deepEqual(parseNote('---\ntitle: T\n---\n[[A]]\n', 'T.md').links.map((l) => l.target), ['A']);
+    assert.deepEqual(parseNote('[[A]]\n', 'T.md').links.map((l) => l.target), ['A']);
+  });
+
+  it('does not turn frontmatter text into tags', () => {
+    assert.deepEqual(parseNote('---\nup: "[[Note#Heading]]"\n---\n', 'T.md').tags, []);
+  });
+});
+
+describe('parseNote: per-note limits', () => {
+  it('caps the links of one note and counts the rest', () => {
+    const text = Array.from({ length: MAX_LINKS_PER_NOTE + 250 }, (_, i) => `[[x${i}]]`).join('\n');
+    const parsed = parseNote(text, 'N.md');
+    assert.equal(parsed.links.length, MAX_LINKS_PER_NOTE);
+    assert.equal(parsed.linksDropped, 250);
+    assert.equal(parsed.links[MAX_LINKS_PER_NOTE - 1].target, `x${MAX_LINKS_PER_NOTE - 1}`);
+    const small = parseNote('[[a]] [[b]] [[c]]', 'N.md', { maxLinks: 2 });
+    assert.deepEqual([small.links.length, small.linksDropped], [2, 1]);
+    assert.equal(parseNote('[[a]]', 'N.md').linksDropped, 0);
+  });
+
+  it('caps aliases and tags, and dedupes aliases in linear time', () => {
+    for (const form of ['block', 'flow', 'string']) {
+      const names = Array.from({ length: 120000 }, (_, i) => `alias number ${i}`);
+      let fm = '';
+      if (form === 'block') fm = `aliases:\n${names.map((n) => `  - ${n}`).join('\n')}`;
+      else if (form === 'flow') fm = `aliases: [${names.join(', ')}]`;
+      else fm = `aliases: ${names.join(', ')}`;
+      const started = Date.now();
+      const parsed = parseNote(`---\n${fm}\n---\n`, 'N.md');
+      assert.ok(Date.now() - started < 3000, `${form}: parsing took ${Date.now() - started} ms`);
+      assert.ok(parsed.aliases.length <= MAX_ALIASES, `${form}: ${parsed.aliases.length} aliases`);
+    }
+    const dup = parseNote('---\naliases: [A, B, A, B, C]\n---\n', 'N.md');
+    assert.deepEqual(dup.aliases, ['A', 'B', 'C']);
+    const long = parseNote(`---\naliases: [ok, ${'x'.repeat(MAX_ALIAS_LENGTH + 1)}]\n---\n`, 'N.md');
+    assert.deepEqual(long.aliases, ['ok']);
+    const tagged = parseNote(Array.from({ length: MAX_TAGS + 300 }, (_, i) => `#tag${i}`).join(' \n'), 'N.md');
+    assert.equal(tagged.tags.length, MAX_TAGS);
   });
 });

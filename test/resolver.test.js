@@ -191,7 +191,40 @@ describe('LinkResolver.resolveLink (section 7.1)', () => {
       new Set(),
     );
     assert.deepEqual(r.resolveLink(wiki('Sub/Page'), 'Start.md'), { to: 'One/Sub/Page.md', status: 'note', ambiguous: true });
-    assert.deepEqual(r.resolveLink(wiki('Sub/Page'), 'Two/Deeper/Start Here.md'), { to: 'One/Sub/Page.md', status: 'note', ambiguous: true });
+    // Read from the folder of the source note, the path is exact.
+    assert.deepEqual(r.resolveLink(wiki('Sub/Page'), 'Two/Deeper/Start Here.md'), { to: 'Two/Deeper/Sub/Page.md', status: 'note', ambiguous: false });
+    // The answer for one source folder is not reused for another one.
+    assert.deepEqual(r.resolveLink(wiki('Sub/Page'), 'Start.md'), { to: 'One/Sub/Page.md', status: 'note', ambiguous: true });
+  });
+
+  it('a wikilink with a path is read from the source folder before the suffix match', () => {
+    const r = new LinkResolver(
+      [note('A/Sub/Deep.md'), note('B/Sub/Deep.md'), note('B/Index.md'), note('Projects/X/Notes/Plan.md'), note('Projects/Y/Notes/Plan.md'), note('Projects/Y/Readme.md')],
+      new Set(),
+    );
+    assert.deepEqual(r.resolveLink(wiki('Sub/Deep'), 'B/Index.md'), { to: 'B/Sub/Deep.md', status: 'note', ambiguous: false });
+    assert.deepEqual(r.resolveLink(wiki('Notes/Plan'), 'Projects/Y/Readme.md'), { to: 'Projects/Y/Notes/Plan.md', status: 'note', ambiguous: false });
+    // An exact vault path still wins over the source folder.
+    const exact = new LinkResolver([note('Sub/Deep.md'), note('B/Sub/Deep.md'), note('B/Index.md')], new Set());
+    assert.deepEqual(exact.resolveLink(wiki('Sub/Deep'), 'B/Index.md'), { to: 'Sub/Deep.md', status: 'note', ambiguous: false });
+  });
+
+  it('a tie between bare names goes to the folder nearest to the source', () => {
+    const r = new LinkResolver(
+      [note('Area/One/Docs/Plan.md'), note('Area/Two/Docs/Plan.md'), note('Area/Two/Work/Index.md'), note('Other/Index.md')],
+      new Set(),
+    );
+    assert.deepEqual(r.resolveLink(wiki('Plan'), 'Area/Two/Work/Index.md'), { to: 'Area/Two/Docs/Plan.md', status: 'note', ambiguous: true });
+    assert.deepEqual(r.resolveLink(wiki('Plan'), 'Other/Index.md'), { to: 'Area/One/Docs/Plan.md', status: 'note', ambiguous: true });
+  });
+
+  it('builds its tables in linear time when many notes share a name, an alias and a title', () => {
+    const many = Array.from({ length: 20000 }, (_, i) => note(`F${i}/Same.md`, { aliases: ['Shared', 'shared'], title: 'Same Title' }));
+    const started = Date.now();
+    const r = new LinkResolver(many, new Set());
+    assert.equal(r.resolveLink(wiki('Same'), 'F7/Same.md').to, 'F7/Same.md');
+    assert.equal(/** @type {string[]} */ (r.byAlias.get('shared')).length, 20000);
+    assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
   });
 
   it('step 8: an attachment path or basename gives status attachment', () => {
@@ -357,5 +390,54 @@ describe('LinkResolver.suggest', () => {
 
   it('is case-insensitive', () => {
     assert.deepEqual(resolver.suggest('QUILL'), ['People/Ada Quill.md']);
+  });
+});
+
+describe('LinkResolver.resolveRef: names with # or |, and strict mode', () => {
+  const r = new LinkResolver(
+    [
+      note('C.md'),
+      note('C# Notes.md'),
+      note('Issue.md'),
+      note('Tracker.md', { title: 'Issue #42 fix' }),
+      note('Q4.md'),
+      note('Plan.md', { title: 'Q4 | Planning' }),
+      note('Clippings/Web Article.md', { aliases: ['Inbox', 'Daily Log'], title: 'Todo' }),
+      note('Real/Inbox Zero.md'),
+    ],
+    new Set(),
+  );
+
+  it('tries the whole reference before it cuts at # or |', () => {
+    assert.equal(r.resolveRef('C# Notes'), 'C# Notes.md');
+    assert.equal(r.resolveRef('[[C# Notes]]'), 'C# Notes.md');
+    assert.equal(r.resolveRef('Issue #42 fix'), 'Tracker.md');
+    assert.equal(r.resolveRef('Q4 | Planning'), 'Plan.md');
+  });
+
+  it('still reads a link with a heading or an alias part', () => {
+    assert.equal(r.resolveRef('[[C#Heading]]'), 'C.md');
+    assert.equal(r.resolveRef('Issue#Part'), 'Issue.md');
+    assert.equal(r.resolveRef('[[Q4|shown text]]'), 'Q4.md');
+    assert.equal(r.resolveRef('C# Notes#Section'), 'C.md', 'no note is named "C# Notes#Section", so the link cut applies');
+  });
+
+  it('strict mode accepts a path or a unique file name only', async () => {
+    assert.equal(r.resolveRef('Clippings/Web Article.md', { strict: true }), 'Clippings/Web Article.md');
+    assert.equal(r.resolveRef('Web Article', { strict: true }), 'Clippings/Web Article.md');
+    assert.equal(r.resolveRef('[[Web Article]]', { strict: true }), 'Clippings/Web Article.md');
+    assert.equal(r.resolveRef('C# Notes', { strict: true }), 'C# Notes.md');
+    for (const ref of ['Inbox', 'Daily Log', 'Todo', 'Issue #42 fix']) {
+      const err = await expectCode(() => r.resolveRef(ref, { strict: true }), 'NOTE_NOT_FOUND');
+      assert.match(err.message, /alias or a title/);
+      assert.ok(Array.isArray(err.details.suggestions) && err.details.suggestions.length === 1, ref);
+    }
+    // No link cut for a plain write target: "Issue #42 fix" is not the note "Issue".
+    await expectCode(() => r.resolveRef('Issue#Part', { strict: true }), 'NOTE_NOT_FOUND');
+    await expectCode(() => r.resolveRef('[[Issue #42 fix]]', { strict: true }), 'NOTE_NOT_FOUND');
+    assert.equal(r.resolveRef('[[Issue#Part]]', { strict: true }), 'Issue.md');
+    // The same references still work for reading.
+    assert.equal(r.resolveRef('Inbox'), 'Clippings/Web Article.md');
+    assert.equal(r.resolveRef('Todo'), 'Clippings/Web Article.md');
   });
 });

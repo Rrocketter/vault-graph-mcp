@@ -545,7 +545,7 @@ describe('command line', () => {
       const hash = vaultHash(await fs.realpath(vault.root));
       const indexFile = path.join(cacheBase, hash, 'index.json');
       const cache = JSON.parse(await fs.readFile(indexFile, 'utf8'));
-      assert.equal(cache.schema, 1);
+      assert.equal(cache.schema, 2);
       assert.equal(cache.notes.length, 17);
       if (process.platform !== 'win32') {
         assert.equal((await fs.stat(path.join(cacheBase, hash))).mode & 0o777, 0o700);
