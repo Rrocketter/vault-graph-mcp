@@ -127,3 +127,22 @@ describe('package files', () => {
     assert.match(text, /--draft/);
   });
 });
+
+describe('eval cases', () => {
+  test('every case has an id, a tier, a prompt and an expectation that names real tools', () => {
+    const cases = readJson('eval/cases.json');
+    const names = new Set(TOOL_ORDER.slice(0, 10));
+    const ids = new Set();
+    for (const c of cases) {
+      assert.ok(!ids.has(c.id), `duplicate id ${c.id}`);
+      ids.add(c.id);
+      assert.ok(['core', 'extended', 'negative'].includes(c.tier), c.id);
+      assert.ok(typeof c.prompt === 'string' && c.prompt.length > 5, c.id);
+      const keys = Object.keys(c.expect).filter((k) => k !== 'args');
+      assert.equal(keys.length, 1, `${c.id}: one of first, any, all, none`);
+      const listed = [c.expect.first, c.expect.any, ...(c.expect.all ?? [])].flat().filter(Boolean);
+      for (const name of listed) assert.ok(names.has(name), `${c.id}: unknown tool ${name}`);
+    }
+    assert.ok(cases.filter((c) => c.tier === 'core').length >= 12);
+  });
+});
