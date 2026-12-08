@@ -15,9 +15,6 @@ import { createNote, appendToNote, updateFrontmatter } from '../src/vault/writer
 import {
   FIXTURE_VAULT,
   PACKAGE_VERSION,
-  callError,
-  callJson,
-  callRaw,
   closeCtx,
   connectClient,
   copyFixture,
@@ -32,6 +29,7 @@ import {
   trySymlink,
   writeFiles,
 } from './helpers.js';
+import { callError, callJson, callRaw } from './legacy.js';
 import { ALL_IDS, ID } from './fixture-facts.js';
 
 after(() => exitWatchdog());
@@ -50,7 +48,6 @@ const NOTE_TOOLS = /** @type {Array<[string, string, Record<string, unknown>]>} 
   ['subgraph', 'note', {}],
   ['related', 'note', {}],
   ['read_note', 'note', {}],
-  ['unresolved_links', 'note', {}],
   ['shortest_path', 'from', { to: 'Home' }],
   ['shortest_path', 'to', { from: 'Home' }],
 ]);
@@ -384,7 +381,7 @@ describe('hostile vault content', () => {
       assert.equal(typeof {}.toString, 'function');
 
       const { tools } = await client.listTools();
-      assert.equal(tools.length, 15);
+      assert.equal(tools.length, 10);
       /** @type {Array<[string, Record<string, unknown>]>} */
       const calls = [
         ['vault_stats', {}],
@@ -489,15 +486,15 @@ describe('writes are off unless asked for', () => {
     try {
       const before = await listFiles(vault.root);
       const names = (await client.listTools()).tools.map((tool) => tool.name);
-      assert.equal(names.length, 15);
+      assert.equal(names.length, 10);
       for (const tool of (await client.listTools()).tools) {
         assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
         assert.ok(!/creat|append|updat|delet|renam|writ|remov|move/i.test(tool.name), `${tool.name} sounds like a write tool`);
       }
       for (const [name, args] of /** @type {Array<[string, Record<string, unknown>]>} */ ([
-        ['create_note', { path: 'New', content: 'x' }],
-        ['append_to_note', { note: 'Home', content: 'x' }],
-        ['update_frontmatter', { note: 'Home', set: { a: 1 } }],
+        ['vault_create_note', { path: 'New', content: 'x' }],
+        ['vault_append_to_note', { path: 'Home', content: 'x' }],
+        ['vault_update_frontmatter', { path: 'Home', set: { a: 1 } }],
         ['delete_note', { note: 'Home' }],
         ['rename_note', { note: 'Home', to: 'House' }],
         ['write_note', { note: 'Home', content: 'x' }],
@@ -522,7 +519,7 @@ describe('writes are off unless asked for', () => {
     const client = await connectClient(ctx);
     try {
       const names = (await client.listTools()).tools.map((tool) => tool.name);
-      assert.equal(names.length, 18);
+      assert.equal(names.length, 13);
       for (const name of names) assert.ok(!/delet|renam|remov|move|trash/i.test(name), name);
       const before = await listFiles(vault.root);
       const settings = await fs.readFile(path.join(vault.root, '.obsidian', 'app.json'), 'utf8');

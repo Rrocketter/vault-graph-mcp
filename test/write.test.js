@@ -8,9 +8,6 @@ import { createNote, appendToNote, updateFrontmatter } from '../src/vault/writer
 import { parseFrontmatter } from '../src/vault/frontmatter.js';
 import {
   COMPANY_VAULT,
-  callError,
-  callJson,
-  callRaw,
   closeCtx,
   connectClient,
   copyFixture,
@@ -23,6 +20,7 @@ import {
   trySymlink,
   noteText,
 } from './helpers.js';
+import { callError, callJson, callRaw } from './legacy.js';
 import { ID } from './fixture-facts.js';
 
 after(() => exitWatchdog());
@@ -533,7 +531,7 @@ describe('append_to_note', () => {
       for (const note of ['Inbox', 'Daily Log', 'Todo']) {
         const err = await callError(env.client, 'append_to_note', { note, content: 'x' });
         assert.equal(err.code, 'NOTE_NOT_FOUND', note);
-        assert.deepEqual(err.suggestions, ['Clippings/Web Article.md'], note);
+        assert.deepEqual(err.suggestions, [{ id: 'Clippings/Web Article.md', title: 'Todo' }], note);
         assert.equal((await callError(env.client, 'update_frontmatter', { note, set: { a: 1 } })).code, 'NOTE_NOT_FOUND', note);
       }
       assert.deepEqual(diff(before, await snapshot(env.vault.root)), { added: [], removed: [], changed: [] });

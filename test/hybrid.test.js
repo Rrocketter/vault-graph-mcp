@@ -6,8 +6,6 @@ import { parseQuery, rrf, makeSnippet, hybridSearch, relatedNotes } from '../src
 import {
   FIXTURE_VAULT,
   byCodePoint,
-  callError,
-  callJson,
   closeCtx,
   connectClient,
   deadPort,
@@ -18,6 +16,7 @@ import {
   openContext,
   startFakeOllama,
 } from './helpers.js';
+import { callError, callJson } from './legacy.js';
 import { ALL_IDS, ID, referenceAdamicAdar, referenceAdjacency } from './fixture-facts.js';
 
 after(() => exitWatchdog());

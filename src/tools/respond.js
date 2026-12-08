@@ -64,7 +64,7 @@ export function ok(result) {
 /**
  * @param {Record<string, unknown>} meta
  * @param {string} text raw note text
- * @returns {ToolResult} a JSON block with a `boundary` field, then the framed text (read_note)
+ * @returns {ToolResult} a JSON block with a `boundary` field, then the framed text (vault_read_note)
  */
 export function okWithText(meta, text) {
   const { boundary, framed } = frameText(text);
@@ -207,13 +207,13 @@ export function handler(ctx, name, fn) {
   };
 }
 
-/** Shared zod fragments for tool input schemas. */
+/** Shared zod fragments for tool input schemas. Description texts: PUBLISH-SPEC A.3. */
 export const shape = {
   note: z
     .string()
     .min(1)
     .max(512)
-    .describe('Note reference: a vault-relative path ("Folder/Note.md"), a bare note name, an alias, a title or a [[wikilink]].'),
+    .describe('Note to look up: a vault-relative path ("Projects/Tide Clock.md"), a note name ("Tide Clock"), an alias, a title or a [[wikilink]]. Ids returned by other tools work unchanged.'),
   /** Write tools: no alias and no title, so that another note cannot take over the write. */
   writeTarget: z
     .string()
@@ -225,10 +225,11 @@ export const shape = {
    * @param {number} max largest page size
    */
   limit: (def, max) => z.number().int().min(1).max(max).default(def).describe(`Maximum number of items to return (1 to ${max}, default ${def}).`),
-  cursor: z.string().max(1024).optional().describe('next_cursor from the previous page. Repeat the call with the same arguments.'),
-  folder: z.string().max(512).optional().describe('Vault-relative folder. Matches that folder and its subfolders.'),
-  direction: z.enum(['in', 'out', 'both']).default('both').describe('Link direction: "in" (links to the note), "out" (links from it) or "both".'),
-  depth: z.number().int().min(1).max(3).default(1).describe('Number of hops (1 to 3).'),
+  cursor: z.string().max(1024).optional().describe('next_cursor from the previous page.'),
+  folder: z.string().max(512).optional().describe('Vault-relative folder, for example "Projects". Matches that folder and its subfolders.'),
+  direction: z.enum(['in', 'out', 'both']).default('both').describe('Which links to follow: "in" (links to the note), "out" (links from it) or "both".'),
+  /** @param {number} def default depth */
+  depth: (def) => z.number().int().min(1).max(3).default(def).describe('Number of link hops (1 to 3).'),
 };
 
 /** Annotations for read tools. */

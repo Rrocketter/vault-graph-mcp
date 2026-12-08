@@ -268,10 +268,11 @@ describe('MCP over HTTP', () => {
     const list = await rpc(ctx.port, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     assert.equal(list.status, 200);
     const names = list.json.result.tools.map((/** @type {any} */ t) => t.name);
-    assert.ok(names.length > 0);
+    assert.equal(names.length, 10);
+    assert.ok(names.includes('vault_overview'));
     for (const name of names) assert.ok(!/create|append|update_frontmatter/.test(name), `write tool ${name} is registered`);
 
-    const stats = await rpc(ctx.port, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: names.find((/** @type {string} */ n) => n.endsWith('stats') || n.endsWith('overview')), arguments: {} } });
+    const stats = await rpc(ctx.port, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'vault_overview', arguments: {} } });
     assert.equal(stats.status, 200);
     const payload = JSON.parse(stats.json.result.content[0].text);
     assert.equal(payload.vault.notes, 17);

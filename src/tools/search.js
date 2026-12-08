@@ -1,8 +1,9 @@
 /**
- * Search tools: search (hybrid keyword and semantic) and related.
+ * Search tools: vault_search (hybrid keyword and semantic) and vault_related_notes.
  */
 
 import { z } from 'zod';
+import { DESCRIPTIONS } from '../descriptions.js';
 import { VaultError } from '../errors.js';
 import { hybridSearch, makeSnippet, relatedNotes } from '../search/hybrid.js';
 import { fitList } from '../util/cursor.js';
@@ -22,28 +23,28 @@ export function registerSearchTools(server, ctx) {
   const { index } = ctx;
 
   server.registerTool(
-    'search',
+    'vault_search',
     {
       title: 'Search notes',
-      description:
-        'Search the vault by keywords and, when embeddings are available, by meaning. This is the entry point when you do not know which note to open. ' +
-        'Put a phrase in double quotes for an exact match. Keywords match whole words without stemming, so try word variants ("run", "running") when a search finds nothing. ' +
-        'Results carry a snippet. Read the note with read_note for the full text. ' +
-        'The "semantic" field tells whether meaning-based results were used.',
+      description: DESCRIPTIONS.vault_search,
       inputSchema: {
         query: z.string().min(1).max(500).describe('Search text. Use "double quotes" around an exact phrase.'),
         limit: shape.limit(10, 50),
         cursor: shape.cursor,
         folder: shape.folder,
-        tags: z.array(z.string().min(1).max(200)).max(10).optional().describe('Only notes that carry every one of these tags. A tag also matches its nested tags.'),
+        tags: z
+          .array(z.string().min(1).max(200))
+          .max(10)
+          .optional()
+          .describe('Only notes that carry every one of these tags, with or without #. A tag also matches its nested tags.'),
         mode: z
-          .enum(['auto', 'bm25', 'semantic'])
+          .enum(['auto', 'keyword', 'semantic'])
           .default('auto')
-          .describe('"auto": keywords plus meaning when available. "bm25": keywords only. "semantic": meaning only, fails when embeddings are unavailable.'),
+          .describe('"auto": keywords plus meaning when available. "keyword": keywords only. "semantic": meaning only, fails when embeddings are unavailable.'),
       },
       annotations: READ_ONLY,
     },
-    handler(ctx, 'search', async (args) => {
+    handler(ctx, 'vault_search', async (args) => {
       const inFolder = folderMatcher(args.folder);
       /** @type {string[]} */
       const tags = [];
@@ -66,12 +67,12 @@ export function registerSearchTools(server, ctx) {
             }
           : undefined;
 
-      const found = await hybridSearch(ctx, { query: args.query, mode: args.mode, filter });
+      const found = await hybridSearch(ctx, { query: args.query, mode: args.mode === 'keyword' ? 'bm25' : args.mode, filter });
       /** @type {Record<string, unknown>} */
-      const envelope = { query: args.query, mode: found.mode, semantic: found.semantic, total: found.hits.length };
+      const envelope = { query: args.query, mode: found.mode === 'bm25' ? 'keyword' : found.mode, semantic: found.semantic, total: found.hits.length };
       if (found.notice) envelope.notice = found.notice;
 
-      const page = await paged(ctx, 'search', args, found.hits, envelope, async (hit) => {
+      const page = await paged(ctx, 'vault_search', args, found.hits, envelope, async (hit) => {
         const note = index.notes.get(hit.id);
         // Copy what the snippet needs before the file is read.
         const base = note ? ref(note) : { id: hit.id };
@@ -79,7 +80,7 @@ export function registerSearchTools(server, ctx) {
         const chunk = note && hit.chunk !== null ? note.chunks[hit.chunk] : undefined;
         const headings = note ? note.headings.map((h) => ({ line: h.line, text: h.text })) : [];
         /** @type {Record<string, unknown>} */
-        const item = { ...base, score: hit.score, matched: hit.matched, snippet: '' };
+        const item = { ...base, score: hit.score, matched: hit.matched.map((m) => (m === 'bm25' ? 'keyword' : m)), snippet: '' };
         try {
           const text = await index.readText(hit.id);
           if (hit.matched.includes('bm25')) {
@@ -110,13 +111,10 @@ export function registerSearchTools(server, ctx) {
   );
 
   server.registerTool(
-    'related',
+    'vault_related_notes',
     {
       title: 'Related notes',
-      description:
-        'Find notes related to a note: notes that share link neighbours with it (few shared neighbours with many links count less) and, ' +
-        'when embeddings are available, notes with a similar meaning. ' +
-        'Use exclude_linked to see only notes that are not linked to it yet.',
+      description: DESCRIPTIONS.vault_related_notes,
       inputSchema: {
         note: shape.note,
         limit: shape.limit(10, 50),
@@ -125,7 +123,7 @@ export function registerSearchTools(server, ctx) {
       },
       annotations: READ_ONLY,
     },
-    handler(ctx, 'related', async (args) => {
+    handler(ctx, 'vault_related_notes', async (args) => {
       const note = index.get(args.note);
       const inFolder = folderMatcher(args.folder);
       const filter = inFolder ? (/** @type {string} */ id) => inFolder(index.notes.get(id)?.folder ?? '') : undefined;

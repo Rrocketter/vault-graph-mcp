@@ -1,0 +1,201 @@
+[
+  {
+    "name": "vault_create_note",
+    "title": "Create note",
+    "description": "Create a new Markdown note in the user's vault. Use only when the user asks for a new note. Fails when a note already exists at that path, so existing notes are never overwritten. Missing folders are created. Example: {\"path\": \"Projects/New Idea\", \"content\": \"# New Idea\\n\\nFirst thoughts.\", \"frontmatter\": {\"status\": \"draft\"}}. Returns: {id, created, bytes}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Vault-relative path of the new note, for example \"Projects/New Idea\". \".md\" is added when missing."
+        },
+        "content": {
+          "default": "",
+          "description": "Markdown body of the note.",
+          "type": "string",
+          "maxLength": 1000000
+        },
+        "frontmatter": {
+          "description": "Frontmatter properties: strings, numbers, booleans, null, or lists of those.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 10000
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              },
+              {
+                "maxItems": 200,
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 10000
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "vault_append_to_note",
+    "title": "Append to note",
+    "description": "Append text to the end of a note, or to the end of one section when \"heading\" is given. Use only when the user asks to add something to a note. Existing text is never changed. The heading must exist: it is not created. Notes that are read-only or not valid UTF-8 are refused. Example: {\"path\": \"Daily/2031-03-02.md\", \"content\": \"- Called Jonas about the tide data.\", \"heading\": \"Log\"}. Returns: {id, appended, bytes, section?}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "The note to change: its vault-relative path (\"Folder/Note.md\") or its file name when that is unique. Aliases and titles are not accepted."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000000,
+          "description": "Markdown text to append."
+        },
+        "heading": {
+          "description": "Append to the end of the section under this heading.",
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "vault_update_frontmatter",
+    "title": "Update frontmatter",
+    "description": "Set or remove top-level frontmatter properties of a note. Use only when the user asks to change a property such as status or tags. Other properties and the note body keep their exact text. Fails without writing when the frontmatter uses YAML this server cannot edit safely. Name an existing key with the spelling it has in the note. Example: {\"path\": \"Projects/Tide Clock.md\", \"set\": {\"status\": \"done\"}, \"remove\": [\"priority\"]}. Returns: {id, updated, set, removed, frontmatter}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "The note to change: its vault-relative path (\"Folder/Note.md\") or its file name when that is unique. Aliases and titles are not accepted."
+        },
+        "set": {
+          "description": "Properties to set: strings, numbers, booleans, null, or lists of those.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 10000
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              },
+              {
+                "maxItems": 200,
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 10000
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "remove": {
+          "description": "Property names to remove.",
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

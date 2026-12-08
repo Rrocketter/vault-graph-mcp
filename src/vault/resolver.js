@@ -358,7 +358,7 @@ export class LinkResolver {
       }
       const shown = form.length > 120 ? `${form.slice(0, 120)}...` : form;
       const sorted = [...found.candidates].sort(byCodePoint);
-      throw new VaultError('AMBIGUOUS_NOTE', `"${shown}" matches ${sorted.length} notes. Use one of the candidate paths.`, {
+      throw new VaultError('AMBIGUOUS_NOTE', `"${shown}" matches ${sorted.length} notes. Call the tool again with one of the paths in "candidates".`, {
         candidates: sorted.slice(0, 10),
       });
     }
@@ -375,25 +375,83 @@ export class LinkResolver {
   }
 
   /**
-   * Ids whose name contains the reference or is contained in it.
+   * Ids that the reference may have meant, for a NOTE_NOT_FOUND answer. Candidates are the file
+   * names, aliases and titles, compared lower case, NFC and without ".md". One pass over the notes.
+   * Order: exact match of another kind, the reference is a prefix, the reference is a substring,
+   * the reference holds the whole name or all of its words appear, then small edit distance.
+   * Inside a group the name closest in length comes first, then the id.
+   *
    * @param {string} ref
    * @param {number} [max]
-   * @returns {string[]} sorted by name length difference, then id
+   * @returns {string[]}
    */
   suggest(ref, max = 5) {
     const clean = LinkResolver.cleanRef(String(ref ?? ''));
     const slash = clean.lastIndexOf('/');
-    const key = noteKey(slash === -1 ? clean : clean.slice(slash + 1));
+    const key = noteKey(slash === -1 ? clean : clean.slice(slash + 1)).trim();
     if (key === '') return [];
-    /** @type {Array<{ id: string, diff: number }>} */
-    const found = [];
-    for (const [id, nameKey] of this.nameKeys) {
-      if (nameKey === '') continue;
-      if (nameKey.includes(key) || (nameKey.length >= 3 && key.includes(nameKey))) {
-        found.push({ id, diff: Math.abs(nameKey.length - key.length) });
-      }
-    }
-    found.sort((a, b) => a.diff - b.diff || byCodePoint(a.id, b.id));
-    return found.slice(0, max).map((f) => f.id);
+    const tokens = key.split(/[^\p{L}\p{N}]+/u).filter((t) => t !== '');
+    const allowed = Math.max(2, Math.floor(key.length / 4));
+    /** @type {Map<string, { tier: number, diff: number }>} best match per id */
+    const best = new Map();
+    /**
+     * @param {string} id
+     * @param {string} candidate
+     */
+    const consider = (id, candidate) => {
+      if (candidate === '') return;
+      let tier = 5;
+      if (candidate === key) tier = 0;
+      else if (candidate.startsWith(key)) tier = 1;
+      else if (candidate.includes(key)) tier = 2;
+      else if ((candidate.length >= 3 && key.includes(candidate)) || (tokens.length > 1 && tokens.every((t) => candidate.includes(t)))) tier = 3;
+      else if (Math.abs(candidate.length - key.length) <= allowed && editDistance(candidate, key, allowed) <= allowed) tier = 4;
+      if (tier === 5) return;
+      const diff = Math.abs(candidate.length - key.length);
+      const known = best.get(id);
+      if (!known || tier < known.tier || (tier === known.tier && diff < known.diff)) best.set(id, { tier, diff });
+    };
+    for (const [id, nameKey] of this.nameKeys) consider(id, nameKey);
+    for (const [aliasKey, ids] of this.byAlias) for (const id of ids) consider(id, aliasKey);
+    for (const [titleKey, ids] of this.byTitle) for (const id of ids) consider(id, titleKey);
+    return [...best.entries()]
+      .sort((a, b) => a[1].tier - b[1].tier || a[1].diff - b[1].diff || byCodePoint(a[0], b[0]))
+      .slice(0, max)
+      .map(([id]) => id);
   }
+}
+
+/**
+ * Damerau-Levenshtein distance (adjacent transpositions count once), cut off
+ * as soon as every cell of a row passes `limit`.
+ *
+ * @param {string} a
+ * @param {string} b
+ * @param {number} limit
+ * @returns {number} the distance, or a number above `limit` when it is larger
+ */
+export function editDistance(a, b, limit) {
+  const n = a.length;
+  const m = b.length;
+  if (Math.abs(n - m) > limit) return limit + 1;
+  let prev2 = new Array(m + 1).fill(0);
+  let prev = Array.from({ length: m + 1 }, (_, j) => j);
+  for (let i = 1; i <= n; i++) {
+    const row = new Array(m + 1);
+    row[0] = i;
+    let min = row[0];
+    for (let j = 1; j <= m; j++) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      let value = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && a.charCodeAt(i - 1) === b.charCodeAt(j - 2) && a.charCodeAt(i - 2) === b.charCodeAt(j - 1)) {
+        value = Math.min(value, prev2[j - 2] + 1);
+      }
+      row[j] = value;
+      if (value < min) min = value;
+    }
+    if (min > limit) return limit + 1;
+    prev2 = prev;
+    prev = row;
+  }
+  return prev[m];
 }

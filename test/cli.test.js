@@ -48,11 +48,14 @@ const FLAGS = [
   '--allow-remote-embeddings',
   '--log-level',
   '--check',
+  '--list-vaults',
+  '--print-config',
   '--help',
   '--version',
 ];
 const ENV_VARS = [
   'VAULT_GRAPH_VAULT',
+  'VAULT_PATH',
   'VAULT_GRAPH_IGNORE',
   'VAULT_GRAPH_MAX_FILE_SIZE',
   'VAULT_GRAPH_MAX_NOTES',
@@ -615,47 +618,47 @@ describe('stdio session', () => {
 
       const list = await session.request('tools/list', {});
       const names = list.result.tools.map((/** @type {any} */ tool) => tool.name).sort();
-      assert.equal(names.length, 15);
-      for (const name of ['backlinks', 'search', 'read_note', 'vault_stats', 'shortest_path']) assert.ok(names.includes(name), name);
-      for (const name of ['create_note', 'append_to_note', 'update_frontmatter']) assert.ok(!names.includes(name), name);
+      assert.equal(names.length, 10);
+      for (const name of ['vault_links', 'vault_search', 'vault_read_note', 'vault_overview', 'vault_find_path']) assert.ok(names.includes(name), name);
+      for (const name of ['vault_create_note', 'vault_append_to_note', 'vault_update_frontmatter']) assert.ok(!names.includes(name), name);
       for (const tool of list.result.tools) {
         assert.equal(tool.inputSchema.type, 'object');
         assert.equal(tool.annotations.readOnlyHint, true);
       }
 
-      const stats = parsed(await session.call('vault_stats'));
+      const stats = parsed(await session.call('vault_overview'));
       assert.equal(stats.vault.notes, 17);
       assert.equal(stats.links.edges, 31);
       assert.equal(stats.semantic.status, 'disabled');
       assert.equal(stats.index.watching, false);
 
-      const backlinks = await session.call('backlinks', { note: 'Calibration' });
+      const backlinks = await session.call('vault_links', { note: 'Calibration', direction: 'in' });
       assert.equal(backlinks.content.length, 1);
       assert.equal(backlinks.structuredContent, undefined);
-      assert.equal(parsed(backlinks).total, 4);
+      assert.equal(parsed(backlinks).backlinks.total, 4);
 
-      const path3 = parsed(await session.call('shortest_path', { from: 'Node.js Notes', to: 'Signal Noise', directed: true }));
+      const path3 = parsed(await session.call('vault_find_path', { from: 'Node.js Notes', to: 'Signal Noise', directed: true }));
       assert.deepEqual(path3.path.map((/** @type {any} */ p) => p.id), [ID.NJ, ID.H, ID.TC, ID.SN]);
 
-      const search = parsed(await session.call('search', { query: 'heliostat' }));
+      const search = parsed(await session.call('vault_search', { query: 'heliostat' }));
       assert.equal(search.items[0].id, ID.CA);
-      assert.equal(search.mode, 'bm25');
+      assert.equal(search.mode, 'keyword');
 
-      const read = await session.call('read_note', { note: 'Home' });
+      const read = await session.call('vault_read_note', { note: 'Home' });
       assert.equal(read.content.length, 2);
       assert.equal(noteText(read), await fs.readFile(path.join(FIXTURE_VAULT, 'Home.md'), 'utf8'));
 
-      const missing = await session.call('read_note', { note: 'No Such Note' });
+      const missing = await session.call('vault_read_note', { note: 'No Such Note' });
       assert.equal(missing.isError, true);
       assert.equal(parsed(missing).error.code, 'NOTE_NOT_FOUND');
 
-      const traversal = await session.call('read_note', { note: '../../../../etc/passwd' });
+      const traversal = await session.call('vault_read_note', { note: '../../../../etc/passwd' });
       assert.equal(traversal.isError, true);
       assert.ok(['INVALID_PATH', 'PATH_OUTSIDE_VAULT', 'NOTE_NOT_FOUND'].includes(parsed(traversal).error.code));
 
       const unknownTool = await session.request('tools/call', { name: 'delete_note', arguments: { note: 'Home' } });
       assert.ok(unknownTool.error || unknownTool.result.isError, 'an unknown tool is an error');
-      const writeAttempt = await session.request('tools/call', { name: 'create_note', arguments: { path: 'X', content: 'x' } });
+      const writeAttempt = await session.request('tools/call', { name: 'vault_create_note', arguments: { path: 'X', content: 'x' } });
       assert.ok(writeAttempt.error || writeAttempt.result.isError, 'write tools do not exist without the flag');
 
       const templates = await session.request('resources/templates/list', {});
@@ -694,11 +697,11 @@ describe('stdio session', () => {
       session.child.stdin.write('{"jsonrpc":"2.0","id":"broken","method":\n');
       session.child.stdin.write('[1,2,3]\n');
       session.child.stdin.write('\n');
-      const stats = parsed(await session.call('vault_stats'));
+      const stats = parsed(await session.call('vault_overview'));
       assert.equal(stats.vault.notes, 17);
-      const badArgs = await session.request('tools/call', { name: 'backlinks', arguments: { note: 42 } });
+      const badArgs = await session.request('tools/call', { name: 'vault_links', arguments: { note: 42 } });
       assert.ok(badArgs.error || badArgs.result.isError);
-      assert.equal(parsed(await session.call('backlinks', { note: 'Home' })).total, 2);
+      assert.equal(parsed(await session.call('vault_links', { note: 'Home', direction: 'in' })).backlinks.total, 2);
       for (const line of session.lines) assert.equal(JSON.parse(line).jsonrpc, '2.0');
       assert.deepEqual(await session.end(), { code: 0, signal: null });
     } finally {
@@ -718,10 +721,10 @@ describe('stdio session', () => {
       await client.connect(transport);
       assert.equal(client.getServerVersion()?.name, 'vault-graph-mcp');
       const { tools } = await client.listTools();
-      assert.equal(tools.length, 15);
-      const result = /** @type {any} */ (await client.callTool({ name: 'neighbors', arguments: { note: 'Home' } }));
+      assert.equal(tools.length, 10);
+      const result = /** @type {any} */ (await client.callTool({ name: 'vault_neighbors', arguments: { note: 'Home', depth: 1 } }));
       assert.deepEqual(JSON.parse(result.content[0].text).items.map((/** @type {any} */ i) => i.id), [ID.TC, ID.AS, ID.MO, ID.GL, ID.NJ, ID.TM]);
-      const listed = /** @type {any} */ (await client.callTool({ name: 'list_notes', arguments: {} }));
+      const listed = /** @type {any} */ (await client.callTool({ name: 'vault_list_notes', arguments: {} }));
       assert.deepEqual(JSON.parse(listed.content[0].text).items.map((/** @type {any} */ i) => i.id), ALL_IDS);
       const note = await client.readResource({ uri: 'vault://note/Home.md' });
       assert.ok(unframe(String(note.contents[0].text)).text.startsWith('# Skerry Point Observatory'));
@@ -735,7 +738,7 @@ describe('stdio session', () => {
     const session = startSession([FIXTURE_VAULT, '--no-embeddings', '--no-cache', '--no-watch']);
     try {
       await session.initialize();
-      assert.equal(parsed(await session.call('vault_stats')).vault.notes, 17);
+      assert.equal(parsed(await session.call('vault_overview')).vault.notes, 17);
       session.child.kill('SIGTERM');
       const timer = setTimeout(() => session.child.kill('SIGKILL'), 8000);
       const exit = await session.closed;
@@ -751,15 +754,15 @@ describe('stdio session', () => {
     const session = startSession([FIXTURE_VAULT, '--no-cache', '--no-watch', '--ollama-url', `http://127.0.0.1:${port}`]);
     try {
       await session.initialize();
-      const search = parsed(await session.call('search', { query: 'heliostat' }));
+      const search = parsed(await session.call('vault_search', { query: 'heliostat' }));
       assert.equal(search.items[0].id, ID.CA);
-      assert.equal(search.mode, 'bm25');
+      assert.equal(search.mode, 'keyword');
       assert.ok(['unavailable', 'indexing'].includes(search.semantic.status), search.semantic.status);
       assert.match(search.notice, /^Semantic search is unavailable \(.+\)\. Results are keyword-only\.$/);
 
       const stats = await waitFor(
         async () => {
-          const current = parsed(await session.call('vault_stats'));
+          const current = parsed(await session.call('vault_overview'));
           return current.semantic.status === 'unavailable' ? current : null;
         },
         { timeout: 10000, interval: 200, message: 'the semantic status to become unavailable' },
@@ -769,13 +772,13 @@ describe('stdio session', () => {
       assert.equal(typeof stats.semantic.reason, 'string');
       assert.equal(stats.vault.notes, 17);
 
-      const semantic = await session.call('search', { query: 'heliostat', mode: 'semantic' });
+      const semantic = await session.call('vault_search', { query: 'heliostat', mode: 'semantic' });
       assert.equal(semantic.isError, true);
       assert.equal(parsed(semantic).error.code, 'EMBEDDINGS_UNAVAILABLE');
-      const related = parsed(await session.call('related', { note: 'Calibration' }));
+      const related = parsed(await session.call('vault_related_notes', { note: 'Calibration' }));
       assert.equal(related.method, 'graph');
       assert.ok(related.items.length >= 2);
-      assert.equal(parsed(await session.call('backlinks', { note: 'Calibration' })).total, 4, 'graph tools do not depend on embeddings');
+      assert.equal(parsed(await session.call('vault_links', { note: 'Calibration', direction: 'in' })).backlinks.total, 4, 'graph tools do not depend on embeddings');
       assert.deepEqual(await session.end(), { code: 0, signal: null });
       for (const line of session.lines) assert.equal(JSON.parse(line).jsonrpc, '2.0');
     } finally {
@@ -790,7 +793,7 @@ describe('stdio session', () => {
       await session.initialize();
       const stats = await waitFor(
         async () => {
-          const current = parsed(await session.call('vault_stats'));
+          const current = parsed(await session.call('vault_overview'));
           return current.semantic.status === 'ready' ? current : null;
         },
         { timeout: 15000, interval: 200, message: 'the embeddings to be ready' },
@@ -798,7 +801,7 @@ describe('stdio session', () => {
       assert.equal(stats.semantic.coverage, 1);
       assert.equal(stats.semantic.embedded, stats.semantic.chunks);
       assert.ok(stats.semantic.chunks >= 17);
-      const search = parsed(await session.call('search', { query: 'heliostat' }));
+      const search = parsed(await session.call('vault_search', { query: 'heliostat' }));
       assert.equal(search.mode, 'hybrid');
       assert.equal(search.items[0].id, ID.CA);
       assert.ok(!('notice' in search));
@@ -816,17 +819,17 @@ describe('stdio session', () => {
     try {
       await session.initialize();
       const list = await session.request('tools/list', {});
-      assert.equal(list.result.tools.length, 18);
-      const created = parsed(await session.call('create_note', { path: 'Inbox/From The Wire', content: 'Sent over stdio. See [[Orphan Note]].\n', frontmatter: { tags: ['wire'] } }));
+      assert.equal(list.result.tools.length, 13);
+      const created = parsed(await session.call('vault_create_note', { path: 'Inbox/From The Wire', content: 'Sent over stdio. See [[Orphan Note]].\n', frontmatter: { tags: ['wire'] } }));
       assert.deepEqual(created, { id: 'Inbox/From The Wire.md', created: true, bytes: created.bytes, note_data: 'untrusted' });
       assert.equal(await fs.readFile(path.join(vault.root, 'Inbox', 'From The Wire.md'), 'utf8'), '---\ntags:\n  - wire\n---\nSent over stdio. See [[Orphan Note]].\n');
-      assert.equal(parsed(await session.call('backlinks', { note: 'Orphan Note' })).total, 1);
-      const again = await session.call('create_note', { path: 'Inbox/From The Wire', content: 'second try\n' });
+      assert.equal(parsed(await session.call('vault_links', { note: 'Orphan Note', direction: 'in' })).backlinks.total, 1);
+      const again = await session.call('vault_create_note', { path: 'Inbox/From The Wire', content: 'second try\n' });
       assert.equal(parsed(again).error.code, 'ALREADY_EXISTS');
-      const escape = await session.call('create_note', { path: '../escaped', content: 'x' });
+      const escape = await session.call('vault_create_note', { path: '../escaped', content: 'x' });
       assert.ok(['INVALID_PATH', 'PATH_OUTSIDE_VAULT'].includes(parsed(escape).error.code));
       assert.deepEqual((await listFiles(vault.base)).filter((rel) => !rel.startsWith('vault/')), []);
-      assert.equal(parsed(await session.call('vault_stats')).writes_enabled, true);
+      assert.equal(parsed(await session.call('vault_overview')).writes_enabled, true);
       assert.deepEqual(await session.end(), { code: 0, signal: null });
     } finally {
       await session.kill();
@@ -838,10 +841,10 @@ describe('stdio session', () => {
     const vault = await copyFixture();
     const session = startSession([vault.root, '--no-embeddings', '--no-cache', '--log-level', 'error']);
     /** @param {Record<string, unknown>} args */
-    const listed = async (args) => parsed(await session.call('list_notes', args)).items.map((/** @type {any} */ i) => i.id);
+    const listed = async (args) => parsed(await session.call('vault_list_notes', args)).items.map((/** @type {any} */ i) => i.id);
     try {
       await session.initialize();
-      const stats = parsed(await session.call('vault_stats'));
+      const stats = parsed(await session.call('vault_overview'));
       assert.equal(stats.vault.notes, 17);
       if (!stats.index.watching) {
         await session.end();
@@ -850,16 +853,16 @@ describe('stdio session', () => {
       await fs.mkdir(path.join(vault.root, 'Field Notes'));
       await fs.writeFile(path.join(vault.root, 'Field Notes', 'Night One.md'), 'Cold and clear. Back to [[Orphan Note]].\n');
       await waitFor(async () => (await listed({ folder: 'Field Notes' })).length === 1, { timeout: 10000, interval: 150, message: 'the added note' });
-      assert.equal(parsed(await session.call('backlinks', { note: 'Orphan Note' })).total, 1);
+      assert.equal(parsed(await session.call('vault_links', { note: 'Orphan Note', direction: 'in' })).backlinks.total, 1);
 
       await fs.rename(path.join(vault.root, 'Field Notes', 'Night One.md'), path.join(vault.root, 'Field Notes', 'Night Two.md'));
       await waitFor(async () => (await listed({ folder: 'Field Notes' }))[0] === 'Field Notes/Night Two.md', { timeout: 10000, interval: 150, message: 'the renamed note' });
-      assert.deepEqual(parsed(await session.call('backlinks', { note: 'Orphan Note' })).items.map((/** @type {any} */ i) => i.id), ['Field Notes/Night Two.md']);
+      assert.deepEqual(parsed(await session.call('vault_links', { note: 'Orphan Note', direction: 'in' })).backlinks.items.map((/** @type {any} */ i) => i.id), ['Field Notes/Night Two.md']);
 
       await fs.rm(path.join(vault.root, 'Field Notes', 'Night Two.md'));
       await waitFor(async () => (await listed({ folder: 'Field Notes' })).length === 0, { timeout: 10000, interval: 150, message: 'the removed note' });
-      assert.equal(parsed(await session.call('backlinks', { note: 'Orphan Note' })).total, 0);
-      assert.equal(parsed(await session.call('vault_stats')).vault.notes, 17);
+      assert.equal(parsed(await session.call('vault_links', { note: 'Orphan Note', direction: 'in' })).backlinks.total, 0);
+      assert.equal(parsed(await session.call('vault_overview')).vault.notes, 17);
       assert.deepEqual(await session.end(), { code: 0, signal: null });
     } finally {
       await session.kill();
@@ -957,5 +960,22 @@ describe('zero-config options', () => {
     const result = await run(['--allow-write', '--no-cache'], { env: homeEnv(home) });
     assert.equal(result.code, 2);
     assert.match(result.stderr, /--allow-write needs an explicit vault path/);
+  });
+
+  it('with no vault anywhere the server still starts, lists its tools and explains the fix', async () => {
+    const session = startSession(['--no-cache', '--no-embeddings']);
+    try {
+      const init = await session.initialize();
+      assert.match(init.result.instructions, /no vault is configured yet/);
+      const list = await session.request('tools/list', {});
+      assert.equal(list.result.tools.length, 10);
+      const result = await session.call('vault_search', { query: 'anything' });
+      assert.equal(result.isError, true);
+      assert.equal(parsed(result).error.code, 'VAULT_NOT_CONFIGURED');
+      assert.match(session.stderr(), /no vault is configured/);
+      assert.deepEqual(await session.end(), { code: 0, signal: null });
+    } finally {
+      await session.kill();
+    }
   });
 });

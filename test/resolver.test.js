@@ -357,7 +357,7 @@ describe('LinkResolver.resolveRef (section 7.2)', () => {
       'Planning.md',
     ]);
     const contained = await expectCode(() => resolver.resolveRef('Home Page Draft'), 'NOTE_NOT_FOUND');
-    assert.deepEqual(contained.details.suggestions, ['Home.md']);
+    assert.deepEqual(contained.details.suggestions, ['Areas/Ops.md', 'Home.md'], 'an alias that the reference contains counts too');
     const none = await expectCode(() => resolver.resolveRef('zzzz qqqq'), 'NOTE_NOT_FOUND');
     assert.deepEqual(none.details.suggestions ?? [], []);
   });

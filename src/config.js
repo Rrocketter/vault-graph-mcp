@@ -9,6 +9,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { NOT_CONFIGURED_TEXT } from './descriptions.js';
 import { TRIED, checkExplicitVault, cleanValue, resolveVault } from './detect.js';
 import { VaultError } from './errors.js';
 import { isLoopbackHost } from './search/http.js';
@@ -36,9 +37,7 @@ import { sha256Hex } from './util/fsx.js';
  * @property {{ tried: string[] }} [unconfigured]  set when no vault was found: the server answers every tool call with VAULT_NOT_CONFIGURED
  */
 
-export const NOT_CONFIGURED_MESSAGE =
-  'No Obsidian vault is configured and none was found on this machine. Ask the user for the folder that holds their notes. ' +
-  'Then add it as the first argument of the server command, for example: npx -y vault-graph-mcp "/path/to/vault". Restart the MCP client afterwards.';
+export const NOT_CONFIGURED_MESSAGE = NOT_CONFIGURED_TEXT;
 
 export const DEFAULTS = Object.freeze({
   maxFileSize: 2097152,

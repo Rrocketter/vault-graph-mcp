@@ -723,10 +723,38 @@ export class VaultIndex extends EventEmitter {
    * @throws {VaultError} NOTE_NOT_FOUND, AMBIGUOUS_NOTE, INVALID_PATH
    */
   get(ref, options) {
-    const id = this.resolver.resolveRef(ref, options);
+    let id;
+    try {
+      id = this.resolver.resolveRef(ref, options);
+    } catch (err) {
+      throw err instanceof VaultError && err.code === 'NOTE_NOT_FOUND' ? this.withSuggestions(err, ref) : err;
+    }
     const note = this.notes.get(id);
-    if (!note) throw new VaultError('NOTE_NOT_FOUND', `No note matches "${String(ref).slice(0, 120)}".`, { suggestions: [] });
+    if (!note) throw this.withSuggestions(new VaultError('NOTE_NOT_FOUND', `No note matches "${String(ref).slice(0, 120)}".`, { suggestions: [] }), ref);
     return note;
+  }
+
+  /**
+   * Turns the plain ids of a NOTE_NOT_FOUND error into `{ id, title? }` entries (at most 5) and tells the
+   * caller what to do next.
+   *
+   * @param {VaultError} err
+   * @param {string} ref
+   * @returns {VaultError}
+   */
+  withSuggestions(err, ref) {
+    const ids = Array.isArray(err.details?.suggestions) ? /** @type {string[]} */ (err.details.suggestions) : [];
+    const suggestions = ids.slice(0, 5).map((id) => {
+      const note = this.notes.get(id);
+      return note && note.title !== '' && note.title !== note.name ? { id, title: note.title.slice(0, 200) } : { id };
+    });
+    // The message of a refused alias or title (write tools) already says what to do.
+    const plain = /^No note matches /.test(err.message);
+    const shown = String(ref).slice(0, 120);
+    const message = plain
+      ? `No note matches "${shown}". ${suggestions.length > 0 ? 'Retry with one of "suggestions", or find the note with vault_search.' : 'Find the note with vault_search.'}`
+      : err.message;
+    return new VaultError('NOTE_NOT_FOUND', message, { ...err.details, suggestions });
   }
 
   /**
@@ -747,7 +775,7 @@ export class VaultIndex extends EventEmitter {
 
   /**
    * @returns {{ vault: object, links: object, tags: object, frontmatter_keys: object[], index: object }}
-   *   the "vault", "links", "tags", "frontmatter_keys" and "index" parts of vault_stats
+   *   the "vault", "links", "tags", "frontmatter_keys" and "index" parts of vault_overview
    */
   stats() {
     let bytes = 0;

@@ -280,7 +280,7 @@ export async function hybridSearch(ctx, { query, mode = 'auto', filter }) {
       semanticList = hits.map((hit) => hit.id);
       for (const hit of hits) bestChunk.set(hit.id, hit.chunk);
     } else if (mode === 'semantic') {
-      throw new VaultError('EMBEDDINGS_UNAVAILABLE', `Semantic search is unavailable (${reason}). Use mode "auto" or "bm25".`, { semantic });
+      throw new VaultError('EMBEDDINGS_UNAVAILABLE', `Semantic search is unavailable (${reason}). Use mode "auto" or "keyword".`, { semantic });
     } else {
       notice = `Semantic search is unavailable (${reason}). Results are keyword-only.`;
     }

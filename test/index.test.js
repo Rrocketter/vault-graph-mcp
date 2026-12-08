@@ -210,7 +210,8 @@ describe('VaultIndex: build on the fixture vault', () => {
     const ambiguous = await expectCode(() => index.get('Tide Clock'), 'AMBIGUOUS_NOTE');
     assert.deepEqual(ambiguous.details.candidates, [ID.TCA, ID.TC]);
     const missing = await expectCode(() => index.get('Calibratio'), 'NOTE_NOT_FOUND');
-    assert.deepEqual(missing.details.suggestions, [ID.CA]);
+    assert.deepEqual(missing.details.suggestions, [{ id: ID.CA }]);
+    assert.match(missing.message, /^No note matches "Calibratio"\. Retry with one of "suggestions", or find the note with vault_search\.$/);
     await expectCode(() => index.get('../Home'), 'INVALID_PATH');
     await expectCode(() => index.get('.trash/Deleted'), 'NOTE_NOT_FOUND');
     await expectCode(() => index.get('diagram.png'), 'NOTE_NOT_FOUND');
