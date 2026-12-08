@@ -1,0 +1,277 @@
+/**
+ * Link resolution (links found in notes) and note reference resolution
+ * (references given as tool arguments). Both use the same lookup tables.
+ */
+
+import path from 'node:path';
+import { VaultError } from '../errors.js';
+import { noteKey } from './paths.js';
+
+/** @param {string} s */
+function lowerKey(s) {
+  return s.normalize('NFC').toLowerCase();
+}
+
+/** @param {string} a @param {string} b */
+function byCodePoint(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * @param {Map<string, string[]>} map
+ * @param {string} key
+ * @param {string} id
+ */
+function push(map, key, id) {
+  if (key === '') return;
+  const list = map.get(key);
+  if (list) {
+    if (!list.includes(id)) list.push(id);
+  } else map.set(key, [id]);
+}
+
+export class LinkResolver {
+  /**
+   * @param {Iterable<{ id: string, name: string, folder: string, aliases?: string[], title?: string }>} notes
+   * @param {Set<string>} [attachments] vault-relative paths of non-Markdown files
+   */
+  constructor(notes, attachments = new Set()) {
+    /** @type {Set<string>} */
+    this.ids = new Set();
+    /** @type {Map<string, string[]>} */
+    this.byPath = new Map();
+    /** @type {Map<string, string[]>} */
+    this.byName = new Map();
+    /** @type {Map<string, string[]>} */
+    this.byAlias = new Map();
+    /** @type {Map<string, string[]>} */
+    this.byTitle = new Map();
+    /** @type {Map<string, string>} id -> folder */
+    this.folders = new Map();
+    /** @type {Map<string, string>} id -> name key */
+    this.nameKeys = new Map();
+    /** @type {Map<string, string[]>|null} built on first use */
+    this.bySuffix = null;
+    /** @type {Set<string>} */
+    this.attachmentKeys = new Set();
+
+    for (const note of notes) {
+      const id = note.id;
+      this.ids.add(id);
+      this.folders.set(id, note.folder ?? '');
+      push(this.byPath, noteKey(id), id);
+      const nameKey = noteKey(note.name ?? '');
+      this.nameKeys.set(id, nameKey);
+      push(this.byName, nameKey, id);
+      for (const alias of note.aliases ?? []) push(this.byAlias, noteKey(String(alias).trim()), id);
+      if (typeof note.title === 'string') push(this.byTitle, noteKey(note.title.trim()), id);
+    }
+    for (const attachment of attachments ?? []) {
+      const key = lowerKey(String(attachment).replace(/\\/g, '/'));
+      this.attachmentKeys.add(key);
+      const slash = key.lastIndexOf('/');
+      if (slash !== -1) this.attachmentKeys.add(key.slice(slash + 1));
+    }
+  }
+
+  /**
+   * Notes whose path key ends with `/` + key.
+   * @param {string} key
+   * @returns {string[]}
+   */
+  suffixMatches(key) {
+    if (!this.bySuffix) {
+      this.bySuffix = new Map();
+      for (const [pathKey, ids] of this.byPath) {
+        let slash = pathKey.indexOf('/');
+        while (slash !== -1) {
+          const suffix = pathKey.slice(slash + 1);
+          if (suffix.includes('/')) for (const id of ids) push(this.bySuffix, suffix, id);
+          slash = pathKey.indexOf('/', slash + 1);
+        }
+      }
+    }
+    return this.bySuffix.get(key) ?? [];
+  }
+
+  /**
+   * Tie-break for several candidates: same folder as the source, fewest path
+   * segments, shortest id, smallest id.
+   * @param {string[]} candidates
+   * @param {string} sourceFolder
+   * @returns {string}
+   */
+  pick(candidates, sourceFolder) {
+    if (candidates.length === 1) return candidates[0];
+    let pool = candidates.filter((id) => this.folders.get(id) === sourceFolder);
+    if (pool.length === 0) pool = candidates;
+    let best = pool[0];
+    let bestSegments = best.split('/').length;
+    for (let i = 1; i < pool.length; i++) {
+      const id = pool[i];
+      const segments = id.split('/').length;
+      if (
+        segments < bestSegments ||
+        (segments === bestSegments && (id.length < best.length || (id.length === best.length && id < best)))
+      ) {
+        best = id;
+        bestSegments = segments;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Resolves a link found in a note (spec section 7.1).
+   *
+   * @param {{ kind?: 'wiki'|'md', target: string }} link
+   * @param {string} sourceId id of the note that holds the link
+   * @returns {{ to: string|null, status: 'note'|'self'|'attachment'|'unresolved', ambiguous: boolean }}
+   */
+  resolveLink(link, sourceId) {
+    let target = String(link.target ?? '').trim().replace(/\\/g, '/').normalize('NFC');
+    if (target.toLowerCase().endsWith('.md')) target = target.slice(0, -3);
+    if (target === '') return { to: sourceId, status: 'self', ambiguous: false };
+
+    const sourceFolder = this.folders.get(sourceId) ?? (sourceId.includes('/') ? sourceId.slice(0, sourceId.lastIndexOf('/')) : '');
+    /** @param {string[]} candidates */
+    const done = (candidates) => {
+      const to = this.pick(candidates, sourceFolder);
+      return { to, status: /** @type {'note'|'self'} */ (to === sourceId ? 'self' : 'note'), ambiguous: candidates.length > 1 };
+    };
+    /** @param {string[]} keys */
+    const fallback = (keys) => {
+      for (const key of keys) {
+        if (this.attachmentKeys.has(key)) return { to: null, status: /** @type {const} */ ('attachment'), ambiguous: false };
+        const slash = key.lastIndexOf('/');
+        if (slash !== -1 && this.attachmentKeys.has(key.slice(slash + 1))) {
+          return { to: null, status: /** @type {const} */ ('attachment'), ambiguous: false };
+        }
+      }
+      return { to: null, status: /** @type {const} */ ('unresolved'), ambiguous: false };
+    };
+
+    // Vault-absolute.
+    if (target.startsWith('/')) {
+      const key = lowerKey(target.replace(/^\/+/, ''));
+      const exact = this.byPath.get(key);
+      return exact ? done(exact) : fallback([key]);
+    }
+
+    const dotted = target.startsWith('./') || target.startsWith('../');
+    const targetKey = lowerKey(target);
+
+    // Relative to the folder of the source note.
+    if (dotted || link.kind === 'md') {
+      const joined = path.posix.normalize(sourceFolder === '' ? target : `${sourceFolder}/${target}`);
+      const above = joined === '..' || joined.startsWith('../');
+      if (!above) {
+        const key = lowerKey(joined);
+        const exact = this.byPath.get(key);
+        if (exact) return done(exact);
+        if (dotted) return fallback([key]);
+      } else if (dotted) {
+        return fallback([]);
+      }
+    }
+
+    // Exact vault-relative path.
+    const exact = this.byPath.get(targetKey);
+    if (exact) return done(exact);
+
+    const hasSlash = targetKey.includes('/');
+    let candidates = hasSlash ? this.suffixMatches(targetKey) : (this.byName.get(targetKey) ?? []);
+    if (candidates.length === 0 && !hasSlash) candidates = this.byAlias.get(targetKey) ?? [];
+    if (candidates.length > 0) return done(candidates);
+    return fallback([targetKey]);
+  }
+
+  /**
+   * Cleans a reference given by a caller.
+   * @param {string} ref
+   * @returns {string}
+   */
+  static cleanRef(ref) {
+    let s = String(ref).trim();
+    const wrapped = /^!?\[\[([\s\S]*)\]\]$/.exec(s);
+    if (wrapped) s = wrapped[1];
+    const cut = s.search(/[|#]/);
+    if (cut !== -1) s = s.slice(0, cut);
+    s = s.trim().replace(/\\/g, '/');
+    for (;;) {
+      if (s.startsWith('./')) s = s.slice(2);
+      else if (s.startsWith('/')) s = s.slice(1);
+      else break;
+    }
+    return s.trim();
+  }
+
+  /**
+   * Resolves a note reference from a tool argument (spec section 7.2): a path,
+   * a bare name, an alias, a title or a `[[wikilink]]`. Never guesses between
+   * several candidates.
+   *
+   * @param {string} ref
+   * @returns {string} note id
+   * @throws {VaultError} NOTE_NOT_FOUND, AMBIGUOUS_NOTE, INVALID_PATH
+   */
+  resolveRef(ref) {
+    if (typeof ref !== 'string') throw new VaultError('INVALID_PATH', 'Note reference must be a string');
+    if (ref.includes('\0')) throw new VaultError('INVALID_PATH', 'Note reference contains a NUL character');
+    if (ref.length > 512) throw new VaultError('INVALID_PATH', 'Note reference is longer than 512 characters');
+
+    // An id is always accepted as written, even when it contains "#" or "|".
+    const raw = ref.trim();
+    if (this.ids.has(raw)) return raw;
+
+    const clean = LinkResolver.cleanRef(ref);
+    if (clean === '') throw new VaultError('INVALID_PATH', 'Note reference is empty');
+    if (clean.split('/').includes('..')) throw new VaultError('INVALID_PATH', 'Note reference must not contain ".." segments');
+
+    if (this.ids.has(clean)) return clean;
+    if (this.ids.has(`${clean}.md`)) return `${clean}.md`;
+
+    const key = noteKey(clean);
+    /** @type {string[][]} */
+    const steps = [
+      this.byPath.get(key) ?? [],
+      key.includes('/') ? this.suffixMatches(key) : (this.byName.get(key) ?? []),
+      this.byAlias.get(key) ?? [],
+      this.byTitle.get(key) ?? [],
+    ];
+    const shown = clean.length > 120 ? `${clean.slice(0, 120)}...` : clean;
+    for (const candidates of steps) {
+      if (candidates.length === 1) return candidates[0];
+      if (candidates.length > 1) {
+        const sorted = [...candidates].sort(byCodePoint);
+        throw new VaultError('AMBIGUOUS_NOTE', `"${shown}" matches ${sorted.length} notes. Use one of the candidate paths.`, {
+          candidates: sorted.slice(0, 10),
+        });
+      }
+    }
+    throw new VaultError('NOTE_NOT_FOUND', `No note matches "${shown}".`, { suggestions: this.suggest(ref) });
+  }
+
+  /**
+   * Ids whose name contains the reference or is contained in it.
+   * @param {string} ref
+   * @param {number} [max]
+   * @returns {string[]} sorted by name length difference, then id
+   */
+  suggest(ref, max = 5) {
+    const clean = LinkResolver.cleanRef(String(ref ?? ''));
+    const slash = clean.lastIndexOf('/');
+    const key = noteKey(slash === -1 ? clean : clean.slice(slash + 1));
+    if (key === '') return [];
+    /** @type {Array<{ id: string, diff: number }>} */
+    const found = [];
+    for (const [id, nameKey] of this.nameKeys) {
+      if (nameKey === '') continue;
+      if (nameKey.includes(key) || (nameKey.length >= 3 && key.includes(nameKey))) {
+        found.push({ id, diff: Math.abs(nameKey.length - key.length) });
+      }
+    }
+    found.sort((a, b) => a.diff - b.diff || byCodePoint(a.id, b.id));
+    return found.slice(0, max).map((f) => f.id);
+  }
+}
