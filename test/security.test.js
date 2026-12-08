@@ -8,9 +8,11 @@ import { after, before, describe, it } from 'node:test';
 import { createLogger } from '../src/log.js';
 import { EmbeddingStore } from '../src/search/embeddings.js';
 import { createContext, startContext } from '../src/server.js';
+import { VaultIndex } from '../src/vault/index.js';
 import { createNote, appendToNote, updateFrontmatter } from '../src/vault/writer.js';
 import {
   FIXTURE_VAULT,
+  PACKAGE_VERSION,
   callError,
   callJson,
   callRaw,
@@ -597,7 +599,7 @@ describe('network use', () => {
       let store;
       try {
         try {
-          ctx = createContext(config, { fetch: spy.fetchImpl, log: silentLog() });
+          ctx = createContext(config, { fetch: spy.fetchImpl });
           await startContext(ctx);
           await ctx.index.ready;
           await ctx.embeddings.idle();
@@ -630,7 +632,8 @@ describe('logs', () => {
     const lines = [];
     const log = createLogger('debug', { write: (chunk) => lines.push(String(chunk)) });
     const config = makeConfig(vault.root, { allowWrite: true, logLevel: 'debug' });
-    const ctx = createContext(config, { log });
+    // A context put together by hand from the documented parts, so that every module logs into `lines`.
+    const ctx = { config, log, index: new VaultIndex(config, log), embeddings: new EmbeddingStore(config, log), version: PACKAGE_VERSION };
     await startContext(ctx);
     await ctx.index.ready;
     const client = await connectClient(ctx);

@@ -492,6 +492,46 @@ describe('EmbeddingStore: cache', () => {
     }
   });
 
+  it('clears the store when the backend answers with another vector dimension', async () => {
+    const vault = await copyFixture();
+    const cacheDir = path.join(vault.base, 'cache');
+    const wide = await startFakeOllama({ dim: 16, embed: keywordEmbed });
+    const narrow = await startFakeOllama({ dim: 8 });
+    try {
+      const first = await openStore(vault.root, { cacheDir, embeddings: { url: wide.url } });
+      const before = totalChunks(first.index);
+      await first.close();
+
+      // Same model name, but the backend now returns 8 numbers per vector. One new note forces a request.
+      await writeFiles(vault.root, { 'Dimension Change.md': 'A note that arrives after the model was rebuilt.\n' });
+      const second = await openStore(vault.root, { cacheDir, embeddings: { url: narrow.url } });
+      try {
+        const chunks = totalChunks(second.index);
+        assert.equal(chunks, before + 1);
+        assert.deepEqual(second.store.status(), { status: 'ready', model: 'nomic-embed-text', coverage: 1 });
+        assert.deepEqual(second.store.counts(), { chunks, embedded: chunks });
+        assert.equal(new Set(narrow.inputs()).size, chunks, 'every chunk was embedded again with the new dimension');
+        const query = /** @type {Float32Array} */ (await second.store.embedQuery('dimension change'));
+        assert.equal(query.length, 8);
+        const hits = second.store.search(query);
+        assert.equal(hits.length, 18, 'vectors of the old dimension are gone, so every note is comparable');
+        for (const hit of hits) assert.ok(Number.isFinite(hit.score));
+      } finally {
+        await second.close();
+      }
+      const dir = path.join(cacheDir, 'embeddings');
+      const names = await fs.readdir(dir);
+      const meta = JSON.parse(await fs.readFile(path.join(dir, /** @type {string} */ (names.find((name) => name.endsWith('.json')))), 'utf8'));
+      assert.equal(meta.dim, 8);
+      assert.equal(meta.count, before + 1);
+      assert.equal((await fs.stat(path.join(dir, /** @type {string} */ (names.find((name) => name.endsWith('.f32')))))).size, (before + 1) * 8 * 4);
+    } finally {
+      await wide.close();
+      await narrow.close();
+      await vault.cleanup();
+    }
+  });
+
   it('works without a cache directory', async () => {
     const ollama = await startFakeOllama();
     const env = await openStore(FIXTURE_VAULT, { cacheDir: null, embeddings: { url: ollama.url } });
@@ -625,6 +665,99 @@ describe('EmbeddingStore: degraded backends', () => {
       await env.close();
       await ollama.close();
       await vault.cleanup();
+    }
+  });
+
+  /**
+   * An index and a store whose backend is a function, with the clock under test control.
+   * Returns null when this Node version cannot mock the clock.
+   * @param {import('node:test').TestContext} t
+   * @param {Array<'setTimeout'|'Date'>} apis
+   */
+  async function withMockedClock(t, apis) {
+    const backend = { failing: true, calls: 0 };
+    const fetchImpl = /** @type {typeof fetch} */ (async (_url, init) => {
+      backend.calls += 1;
+      if (backend.failing) throw new TypeError('fetch failed');
+      const body = JSON.parse(String(init?.body));
+      const embeddings = body.input.map((/** @type {string} */ text) => fakeEmbed(text, 8));
+      return new Response(JSON.stringify({ embeddings }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const config = makeConfig(FIXTURE_VAULT, { embeddings: { url: 'http://127.0.0.1:9' } });
+    const index = new VaultIndex(config, silentLog());
+    await index.start();
+    await index.ready;
+    const store = new EmbeddingStore(config, silentLog(), { fetch: fetchImpl });
+    await store.load();
+    try {
+      t.mock.timers.enable({ apis, now: Date.now() });
+    } catch {
+      await store.close();
+      await index.close();
+      return null;
+    }
+    const close = async () => {
+      t.mock.timers.reset();
+      await store.close();
+      await index.close();
+    };
+    return { backend, index, store, close };
+  }
+
+  it('retries by itself after 30 seconds, then after 60', { timeout: 20000 }, async (t) => {
+    const env = await withMockedClock(t, ['setTimeout', 'Date']);
+    if (!env) return t.skip('this Node version cannot mock timers and the clock');
+    try {
+      env.store.attach(env.index);
+      await env.store.idle();
+      assert.equal(env.store.status().status, 'unavailable');
+      const afterFirstFailure = env.backend.calls;
+      assert.ok(afterFirstFailure >= 1);
+
+      t.mock.timers.tick(29000);
+      await env.store.idle();
+      assert.equal(env.backend.calls, afterFirstFailure, 'no retry before 30 seconds');
+      t.mock.timers.tick(1500);
+      await env.store.idle();
+      assert.equal(env.backend.calls, afterFirstFailure + 1, 'one retry after 30 seconds');
+      assert.equal(env.store.status().status, 'unavailable');
+
+      t.mock.timers.tick(45000);
+      await env.store.idle();
+      assert.equal(env.backend.calls, afterFirstFailure + 1, 'the second wait is longer than 45 seconds');
+      env.backend.failing = false;
+      t.mock.timers.tick(16000);
+      await env.store.idle();
+      assert.ok(env.backend.calls > afterFirstFailure + 1, 'the next retry comes after 60 seconds');
+      assert.deepEqual(env.store.status(), { status: 'ready', model: 'nomic-embed-text', coverage: 1 });
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('retries at once when a query arrives after the retry time has passed', { timeout: 20000 }, async (t) => {
+    const env = await withMockedClock(t, ['Date']);
+    if (!env) return t.skip('this Node version cannot mock the clock');
+    try {
+      env.store.attach(env.index);
+      await env.store.idle();
+      assert.equal(env.store.status().status, 'unavailable');
+      const failed = env.backend.calls;
+      env.backend.failing = false;
+
+      assert.equal(await env.store.embedQuery('too early'), null, 'a known failure is answered at once');
+      await env.store.idle();
+      assert.equal(env.store.status().status, 'unavailable', 'no retry before the retry time');
+      assert.ok(env.backend.calls <= failed + 1);
+
+      t.mock.timers.tick(31000);
+      await env.store.embedQuery('after the retry time');
+      await env.store.idle();
+      assert.equal(env.store.status().status, 'ready', 'the query started a background retry');
+      assert.equal(env.store.status().coverage, 1);
+      assert.ok((await env.store.embedQuery('now it works')) instanceof Float32Array);
+    } finally {
+      await env.close();
     }
   });
 
