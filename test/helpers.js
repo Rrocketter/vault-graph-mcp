@@ -324,6 +324,29 @@ export function fakeEmbed(text, dim = 32) {
   return vector;
 }
 
+/** Words that `keywordEmbed` gives a dimension of their own. All of them occur in the fixture vault. */
+export const KEYWORDS = Object.freeze([
+  'heliostat', 'aurora', 'tide', 'noise', 'glossary', 'spectral', 'prototype', 'engineer', 'fog', 'scripts', 'draft', 'agenda',
+]);
+
+/**
+ * Deterministic embedding without hash collisions: one dimension per keyword (its count in the text)
+ * plus a small constant, so no vector is zero. `dim` must be at least `KEYWORDS.length + 1`.
+ * @param {string} text
+ * @param {number} [dim]
+ * @returns {number[]}
+ */
+export function keywordEmbed(text, dim = 16) {
+  const vector = new Array(dim).fill(0);
+  const tokens = String(text).normalize('NFKD').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  for (const token of tokens) {
+    const at = KEYWORDS.indexOf(token);
+    if (at >= 0) vector[at] += 1;
+  }
+  vector[dim - 1] = 0.05;
+  return vector;
+}
+
 /**
  * Start a fake Ollama on 127.0.0.1 with an ephemeral port.
  *
@@ -332,11 +355,12 @@ export function fakeEmbed(text, dim = 32) {
  * - `models`: model names the server knows. Any other model answers 404 like Ollama does.
  * - `scale`: every vector is multiplied by this, so the vectors are not unit length.
  * - `delayMs`: wait before answering.
- * - `mode`: `ok`, `error` (HTTP 500) or `redirect` (HTTP 307 to `redirectTo`).
+ * - `mode`: `ok`, `error` (HTTP 500), `garbage` (HTTP 200 with a body that is not JSON),
+ *   `short` (one vector too few) or `redirect` (HTTP 307 to `redirectTo`).
  * - `embed`: `(text, dim) => number[]`. Default `fakeEmbed`. The document and query prefixes
  *   are removed before the text reaches it, the recorded request keeps them.
  *
- * @param {{ dim?: number, models?: string[], scale?: number, delayMs?: number, mode?: 'ok'|'error'|'redirect',
+ * @param {{ dim?: number, models?: string[], scale?: number, delayMs?: number, mode?: 'ok'|'error'|'garbage'|'short'|'redirect',
  *           redirectTo?: string, embed?: (text: string, dim: number) => number[] }} [options]
  */
 export async function startFakeOllama(options = {}) {
@@ -345,7 +369,7 @@ export async function startFakeOllama(options = {}) {
     models: options.models ?? ['nomic-embed-text'],
     scale: options.scale ?? 1,
     delayMs: options.delayMs ?? 0,
-    mode: options.mode ?? 'ok',
+    mode: /** @type {'ok'|'error'|'garbage'|'short'|'redirect'} */ (options.mode ?? 'ok'),
     redirectTo: options.redirectTo ?? '',
     embed: options.embed ?? fakeEmbed,
   };
@@ -380,6 +404,9 @@ export async function startFakeOllama(options = {}) {
           res.end();
         } else if (state.mode === 'error') {
           send(500, { error: 'fake backend failure' });
+        } else if (state.mode === 'garbage') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('<html>this is not json</html>');
         } else if (req.method !== 'POST' || req.url !== '/api/embed') {
           send(404, { error: 'not found' });
         } else if (!body || !state.models.includes(body.model)) {
@@ -389,8 +416,11 @@ export async function startFakeOllama(options = {}) {
           const embeddings = inputs.map((/** @type {string} */ text) =>
             state.embed(strip(String(text)), state.dim).map((x) => x * state.scale),
           );
+          if (state.mode === 'short') embeddings.pop();
           send(200, { model: body.model, embeddings });
         }
+      } catch {
+        // The client went away (timeout or close). Nothing to answer.
       } finally {
         inFlight -= 1;
       }

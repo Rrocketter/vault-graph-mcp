@@ -124,7 +124,10 @@ describe('startWatcher', () => {
       for (let i = 0; i < 30 && Date.now() - started < 3000; i++) {
         await fs.writeFile(path.join(env.vault.root, 'Busy.md'), `tick ${i}\n`);
         await sleep(100);
-        if (!firstCallAt && env.calls.length > 0) firstCallAt = Date.now();
+        if (env.calls.length > 0) {
+          firstCallAt = Date.now();
+          break;
+        }
       }
       assert.ok(firstCallAt > 0, 'a call arrived while changes were still coming');
       assert.ok(firstCallAt - started < 2500, `first call after ${firstCallAt - started} ms`);
