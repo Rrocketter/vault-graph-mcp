@@ -74,24 +74,6 @@ Or open Settings, then Developer, then Edit Config, and add the server to `claud
 
 Claude Desktop does not read your shell profile. If `npx` or `node` is not found, or an older Node is picked up, put the full path of a Node 20 or newer binary in `command` (`which npx` prints it).
 
-### Cursor
-
-Put the same JSON in `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project).
-
-```json
-{
-  "mcpServers": {
-    "vault-graph": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "vault-graph-mcp"
-      ]
-    }
-  }
-}
-```
-
 ### VS Code
 
 ```sh
@@ -131,7 +113,7 @@ args = ["-y", "vault-graph-mcp"]
 
 ### Other clients
 
-Any client that can start a stdio server works. Most accept this `mcpServers` section, and `npx -y vault-graph-mcp --print-config generic` prints it for you.
+Any client that can start a stdio server works. This includes Cursor, which reads the same `mcpServers` section from `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). Cursor's documentation was not checked for this guide, so confirm the file location there. Most clients accept this `mcpServers` section, and `npx -y vault-graph-mcp --print-config generic` prints it for you.
 
 ```json
 {

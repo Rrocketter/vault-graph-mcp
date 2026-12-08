@@ -98,9 +98,23 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
-      - name: Install mcp-publisher 1.8.23
+      - uses: sigstore/cosign-installer@v3
+      - name: Install mcp-publisher (pinned, verified with cosign)
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.23
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.23/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "${archive}" "${base_url}/${archive}"
+          curl --fail --location --silent --show-error --output "${archive}.sigstore.json" "${base_url}/${archive}.sigstore.json"
+          cosign verify-blob \
+            --bundle "${archive}.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${archive}"
+          tar xzf "${archive}" mcp-publisher
+          rm -f "${archive}" "${archive}.sigstore.json"
           ./mcp-publisher --version
       - run: ./mcp-publisher login github-oidc
       - run: ./mcp-publisher publish

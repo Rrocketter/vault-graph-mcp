@@ -125,6 +125,7 @@ describe('package files', () => {
     assert.match(text, /tags: \['v\*'\]/);
     assert.match(text, /vars\.NPM_TRUSTED_PUBLISHING == 'true'/);
     assert.match(text, /--draft/);
+    assert.match(text, /cosign verify-blob/);
   });
 });
 

@@ -6,7 +6,7 @@
 //   npm run eval -- --cases search-topic,backlinks --repeat 3
 //   npm run eval -- --distractors
 //
-// Options: --cases <ids>   comma separated case ids (default: all)
+// Options: --cases <ids>   comma separated case ids (default: all). --case <id> is the same.
 //          --tier <name>   core, extended or negative
 //          --repeat <n>    runs per case. A case passes when it passes in most runs.
 //          --distractors   also run four cases with a second server that offers generic tools
@@ -32,6 +32,7 @@ const DISTRACTOR_CASES = ['search-topic', 'search-explicit', 'backlinks', 'overv
 const { values } = parseArgs({
   options: {
     cases: { type: 'string' },
+    case: { type: 'string' },
     tier: { type: 'string' },
     repeat: { type: 'string', default: '1' },
     distractors: { type: 'boolean', default: false },
@@ -47,8 +48,9 @@ const concurrency = Math.max(1, Number.parseInt(values.concurrency ?? '4', 10) |
 /** @typedef {{ id: string, tier: string, prompt: string, expect: any }} Case */
 /** @type {Case[]} */
 let cases = JSON.parse(await fs.readFile(path.join(root, 'eval', 'cases.json'), 'utf8'));
-if (values.cases) {
-  const wanted = values.cases.split(',').map((s) => s.trim()).filter(Boolean);
+const caseList = values.cases ?? values.case;
+if (caseList) {
+  const wanted = caseList.split(',').map((s) => s.trim()).filter(Boolean);
   const missing = wanted.filter((id) => !cases.some((c) => c.id === id));
   if (missing.length > 0) {
     console.error(`Unknown case id: ${missing.join(', ')}`);
