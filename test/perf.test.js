@@ -219,22 +219,23 @@ describe('performance on a 5000 note vault', { skip: SKIP }, () => {
       t.diagnostic(`sweep without changes: ${sweep.toFixed(1)} ms (target ${TARGET.sweepMs} ms)`);
       assert.ok(sweep < TARGET.sweepMs * MARGIN, `sweep without changes took ${sweep.toFixed(1)} ms`);
 
-      const hub = /** @type {any} */ (JSON.parse((await callRaw(client, 'hubs', { limit: 1 })).content[0].text)).items[0].id;
+      const hub = /** @type {any} */ (JSON.parse((await callRaw(client, 'vault_graph_report', { kind: 'hubs', limit: 1 })).content[0].text)).items[0].id;
       /** @type {Array<[string, Record<string, unknown>]>} */
       const graphCalls = [
-        ['backlinks', { note: hub }],
-        ['outlinks', { note: hub }],
-        ['neighbors', { note: hub, depth: 2, limit: 200 }],
-        ['shortest_path', { from: ids[10], to: ids[4990] }],
-        ['subgraph', { note: hub, depth: 2 }],
-        ['orphans', { mode: 'no_backlinks' }],
-        ['unresolved_links', {}],
-        ['hubs', { limit: 100 }],
-        ['tag_notes', { tag: 'area/07' }],
-        ['notes_by_frontmatter', { key: 'rank', value: 4000, op: 'gte' }],
-        ['list_notes', { folder: 'Area 03', sort: 'size' }],
-        ['related', { note: hub }],
-        ['vault_stats', {}],
+        ['vault_links', { note: hub, direction: 'in' }],
+        ['vault_links', { note: hub, direction: 'out' }],
+        ['vault_links', { note: hub }],
+        ['vault_neighbors', { note: hub, depth: 2, limit: 200 }],
+        ['vault_find_path', { from: ids[10], to: ids[4990] }],
+        ['vault_subgraph', { note: hub, depth: 2 }],
+        ['vault_graph_report', { kind: 'no_backlinks' }],
+        ['vault_graph_report', { kind: 'unresolved_links' }],
+        ['vault_graph_report', { kind: 'hubs', limit: 100 }],
+        ['vault_list_notes', { tag: 'area/07' }],
+        ['vault_list_notes', { property: 'rank', property_op: 'gte', property_value: '4000' }],
+        ['vault_list_notes', { folder: 'Area 03', sort: 'size' }],
+        ['vault_related_notes', { note: hub }],
+        ['vault_overview', {}],
       ];
       let slowest = 0;
       for (const [tool, args] of graphCalls) {
@@ -249,9 +250,9 @@ describe('performance on a 5000 note vault', { skip: SKIP }, () => {
       t.diagnostic(`slowest graph or note tool: ${slowest.toFixed(1)} ms (target ${TARGET.graphToolMs} ms)`);
 
       const query = path.posix.basename(ids[321], '.md').split(' ').slice(2).join(' ');
-      await callRaw(client, 'search', { query: 'warm up the keyword index' });
+      await callRaw(client, 'vault_search', { query: 'warm up the keyword index' });
       const search = await best(5, async () => {
-        const result = await callRaw(client, 'search', { query, mode: 'bm25' });
+        const result = await callRaw(client, 'vault_search', { query, mode: 'keyword' });
         assert.notEqual(result.isError, true);
         assert.ok(JSON.parse(result.content[0].text).total >= 1);
       });
