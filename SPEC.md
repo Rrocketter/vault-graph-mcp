@@ -405,7 +405,7 @@ Background sync, started after the first build and after every `change` event:
 - Never block startup or any tool call on this work.
 - On failure set status `unavailable` with a short reason and retry later: after 30 seconds, doubling up to 10 minutes. A search or related call made after the retry time has passed triggers an immediate retry in the background.
 - A dimension that differs from the stored dimension clears the store for that model.
-- Save the cache after every 200 new vectors, when the queue drains, and on close. Vectors whose hash is no longer referenced by any note are dropped on save.
+- Save the cache after every 200 new vectors, when the queue drains, and on close. Vectors whose hash is no longer referenced by any note are dropped on save. A change that only removes notes also triggers a save, so the vectors of a deleted note do not stay on disk.
 
 Query embedding: one request with a 5 second timeout. Failure returns `null` and never throws.
 
@@ -432,11 +432,12 @@ Query embedding: one request with a 5 second timeout. Failure returns `null` and
 
 ### 10.6 Related notes
 
-1. Graph list: Adamic-Adar candidates (section 9) sorted by graph score descending, top 50.
-2. Semantic list, when usable: the note vector is the unit-normalised mean of the note's chunk vectors. Compare with every other note vector, top 50.
-3. Fuse with the same RRF as search. `method` is `graph+semantic` or `graph`.
-4. Apply `folder` and `exclude_linked` (drops notes with a direct link in either direction), then cut to `limit`.
-5. Each item reports `cosine` and `adamic_adar` (3 decimals, omitted when not applicable), `shared` (up to 5 shared neighbour ids) and `linked` (`out`, `in` or `both`, omitted when not linked).
+1. Candidate filter: a note is a candidate when it passes `folder` and, with `exclude_linked`, has no direct link to or from the start note in either direction. The filter runs before the lists are cut. Otherwise a note with more than 50 direct links would fill both lists with linked notes, and `exclude_linked` would return nothing.
+2. Graph list: Adamic-Adar candidates (section 9) that pass the filter, sorted by graph score descending, top 50.
+3. Semantic list, when usable: the note vector is the unit-normalised mean of the note's chunk vectors. Compare with the vector of every other note that passes the filter, top 50. When the start note has a vector but no candidate does, only the graph list is used.
+4. Fuse with the same RRF as search. `method` is `graph+semantic` or `graph`.
+5. Cut to `limit`.
+6. Each item reports `cosine` and `adamic_adar` (3 decimals, omitted when not applicable), `shared` (up to 5 shared neighbour ids) and `linked` (`out`, `in` or `both`, omitted when not linked).
 
 ## 11. MCP surface
 
@@ -633,7 +634,7 @@ Threats considered: a model that sends hostile or mistaken arguments, a vault th
 | Writes | Off by default, flag only. No delete, no rename, no overwrite of whole files by `create_note`. Atomic replace with a conflict check. `update_frontmatter` refuses what it cannot edit without loss. |
 | Network | The only outbound requests go to the configured embedding URL. Loopback only unless `--allow-remote-embeddings`. `redirect: 'error'`. `--no-embeddings` removes all network use. No telemetry, no update checks. |
 | Cache | Outside the vault. Directory mode `0700`, files `0600`. It holds derived note data (terms, headings, link targets, frontmatter, vectors), so it is as sensitive as the vault. The README says so and says how to delete it. |
-| Logs and errors | stderr only. No note text. Error messages use vault-relative ids, never absolute paths. |
+| Logs and errors | stderr only. No note text. Error messages use vault-relative ids, never absolute paths. A `NOTE_NOT_FOUND` or `AMBIGUOUS_NOTE` message quotes the reference the caller sent (cleaned per 7.2 and cut to 120 characters). That is the caller's own text. The server never adds a path of its own. |
 | Prompt injection | Note text is untrusted data. The server cannot neutralise it. The server instructions and the README state that tool output must be treated as data. |
 | Dependencies | Two runtime dependencies. No install scripts. No dynamic code evaluation. |
 

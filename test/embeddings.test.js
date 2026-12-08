@@ -431,6 +431,36 @@ describe('EmbeddingStore: cache', () => {
     }
   });
 
+  it('saves after a delete alone, so the vectors of a deleted note do not stay in the cache', async () => {
+    const vault = await copyFixture();
+    const cacheDir = path.join(vault.base, 'cache');
+    const ollama = await startFakeOllama();
+    const env = await openStore(vault.root, { cacheDir, embeddings: { url: ollama.url } });
+    try {
+      const dir = path.join(cacheDir, 'embeddings');
+      const readMeta = async () => {
+        const names = await fs.readdir(dir);
+        return JSON.parse(await fs.readFile(path.join(dir, /** @type {string} */ (names.find((name) => name.endsWith('.json')))), 'utf8'));
+      };
+      const before = totalChunks(env.index);
+      assert.equal((await readMeta()).count, before);
+      const removed = env.index.notes.get(ID.AS).chunks.map((/** @type {{ hash: string }} */ chunk) => chunk.hash);
+      const requests = ollama.requests.length;
+      await fs.rm(path.join(vault.root, ID.AS));
+      await env.index.refresh([ID.AS]);
+      await settleEmbeddings(env.store);
+      const meta = await readMeta();
+      assert.equal(meta.count, before - removed.length, 'the cache was saved without the deleted note');
+      for (const hash of removed) assert.ok(!meta.hashes.includes(hash));
+      assert.equal(ollama.requests.length, requests, 'a delete needs no embedding request');
+      assert.equal(env.store.status().status, 'ready');
+    } finally {
+      await env.close().catch(() => {});
+      await ollama.close();
+      await vault.cleanup();
+    }
+  });
+
   it('discards a damaged cache pair and embeds again', async () => {
     const vault = await copyFixture();
     const cacheDir = path.join(vault.base, 'cache');

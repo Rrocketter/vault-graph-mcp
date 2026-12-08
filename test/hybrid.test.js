@@ -14,6 +14,7 @@ import {
   exitWatchdog,
   expectCode,
   keywordEmbed,
+  makeVault,
   openContext,
   startFakeOllama,
 } from './helpers.js';
@@ -532,6 +533,46 @@ describe('relatedNotes', () => {
       assert.deepEqual((await relatedNotes(ctx, ID.IA)).hits.map((h) => h.id), [ID.IB]);
     } finally {
       await closeCtx(ctx);
+    }
+  });
+
+  it('filters before the top 50 cut, so a note with many direct links still gets unlinked candidates', async () => {
+    /** @type {Record<string, string>} */
+    const files = {};
+    const spokes = Array.from({ length: 60 }, (_, i) => `Spoke ${String(i + 1).padStart(2, '0')}`);
+    files['Hub.md'] = `# Hub\n\n${spokes.map((name) => `- [[${name}]]`).join('\n')}\n`;
+    for (const name of spokes) files[`Spokes/${name}.md`] = `# ${name}\n\nA spoke of the wheel.\n`;
+    files['Spokes/Spoke 01.md'] = '# Spoke 01\n\nSee [[Rim A]], [[Rim B]] and [[Rim C]].\n';
+    for (const name of ['Rim A', 'Rim B', 'Rim C']) files[`Rims/${name}.md`] = `# ${name}\n\nPart of the rim.\n`;
+    const vault = await makeVault(files);
+    const ctx = await openContext(vault.root);
+    const client = await connectClient(ctx);
+    try {
+      const rims = ['Rims/Rim A.md', 'Rims/Rim B.md', 'Rims/Rim C.md'];
+      const all = await relatedNotes(ctx, 'Hub.md');
+      assert.equal(all.hits.length, 50, 'the list is still cut to 50');
+      for (const hit of all.hits) assert.equal(hit.linked, 'out', 'the 60 linked spokes outrank the rim notes');
+
+      const unlinked = await relatedNotes(ctx, 'Hub.md', { excludeLinked: true });
+      assert.deepEqual(unlinked.hits.map((h) => h.id), rims);
+      assert.equal(unlinked.hits[0].score, 1, 'ranks count only the notes that passed the filter');
+      for (const hit of unlinked.hits) {
+        assert.equal(hit.linked, null);
+        assert.deepEqual(hit.shared, ['Spokes/Spoke 01.md']);
+        assert.ok(/** @type {number} */ (hit.adamic_adar) > 0);
+      }
+
+      const inFolder = await relatedNotes(ctx, 'Hub.md', { filter: (/** @type {string} */ id) => id.startsWith('Rims/') });
+      assert.deepEqual(inFolder.hits.map((h) => h.id), rims);
+
+      const tool = await callJson(client, 'related', { note: 'Hub', exclude_linked: true, limit: 50 });
+      assert.deepEqual(tool.items.map((/** @type {any} */ i) => i.id), rims);
+      const toolFolder = await callJson(client, 'related', { note: 'Hub', folder: 'Rims' });
+      assert.deepEqual(toolFolder.items.map((/** @type {any} */ i) => i.id), rims);
+    } finally {
+      await client.close();
+      await closeCtx(ctx);
+      await vault.cleanup();
     }
   });
 

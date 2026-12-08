@@ -230,6 +230,15 @@ export class EmbeddingStore {
     return missing;
   }
 
+  /** @returns {boolean} true when the store holds a vector that no note refers to any more */
+  hasUnreferenced() {
+    if (!this.index || this.index.generation === 0 || this.vectors.size === 0) return false;
+    const referenced = new Set();
+    for (const note of this.index.notes.values()) for (const chunk of note.chunks) referenced.add(chunk.hash);
+    for (const hash of this.vectors.keys()) if (!referenced.has(hash)) return true;
+    return false;
+  }
+
   /** @returns {Promise<void>} */
   async syncLoop() {
     for (;;) {
@@ -238,7 +247,8 @@ export class EmbeddingStore {
       const missing = this.collectMissing();
       if (missing.length === 0) {
         this.failure = null;
-        if (this.dirty) await this.save();
+        // A save also drops the vectors of deleted notes, so they do not stay on disk.
+        if (this.dirty || this.hasUnreferenced()) await this.save();
         return;
       }
       const before = this.vectors.size;

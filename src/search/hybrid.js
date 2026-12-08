@@ -307,6 +307,8 @@ export async function hybridSearch(ctx, { query, mode = 'auto', filter }) {
 
 /**
  * Notes related to a note, by link structure and, when vectors exist, by meaning.
+ * `filter` and `excludeLinked` apply before each list is cut to its top 50, so
+ * that a note with many direct links still gets unlinked candidates.
  *
  * @param {{ index: import('../vault/index.js').VaultIndex, embeddings: import('./embeddings.js').EmbeddingStore }} ctx
  * @param {string} id
@@ -318,7 +320,11 @@ export async function hybridSearch(ctx, { query, mode = 'auto', filter }) {
 export async function relatedNotes(ctx, id, { filter, excludeLinked = false } = {}) {
   const { index, embeddings } = ctx;
   const graphScores = adamicAdar(index.graph, id);
+  /** @param {string} other */
+  const keep = (other) =>
+    other !== id && index.notes.has(other) && (!filter || filter(other)) && !(excludeLinked && graphScores.get(other)?.linked);
   const graphList = [...graphScores.entries()]
+    .filter(([other]) => keep(other))
     .sort((a, b) => b[1].score - a[1].score || byCodePoint(a[0], b[0]))
     .slice(0, RELATED_LIST)
     .map(([other]) => other);
@@ -332,11 +338,11 @@ export async function relatedNotes(ctx, id, { filter, excludeLinked = false } = 
   let notice;
   let reason = unusableReason(semantic, embeddings.counts().embedded);
   if (reason === null) {
-    const similar = embeddings.similar(id, { limit: RELATED_LIST });
+    const similar = embeddings.similar(id, { limit: RELATED_LIST, filter: keep });
     if (similar.length > 0) {
       semanticList = similar.map((hit) => hit.id);
       for (const hit of similar) cosine.set(hit.id, hit.score);
-    } else {
+    } else if (!embeddings.noteVectors().has(id)) {
       reason = 'this note has no embedding yet';
     }
   } else if (semantic.status === 'unavailable') {
@@ -347,11 +353,8 @@ export async function relatedNotes(ctx, id, { filter, excludeLinked = false } = 
   const lists = semanticList ? [graphList, semanticList] : [graphList];
   const hits = [];
   for (const row of rrf(lists)) {
-    if (row.id === id || !index.notes.has(row.id)) continue;
-    if (filter && !filter(row.id)) continue;
     const graph = graphScores.get(row.id);
     const linked = graph ? graph.linked : null;
-    if (excludeLinked && linked) continue;
     /** @type {{ id: string, score: number, cosine?: number, adamic_adar?: number, shared: string[], linked: string|null }} */
     const hit = { id: row.id, score: row.score, shared: graph ? graph.shared.slice(0, 5) : [], linked };
     if (cosine.has(row.id)) hit.cosine = Math.round(/** @type {number} */ (cosine.get(row.id)) * 1000) / 1000;
