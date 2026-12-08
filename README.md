@@ -90,7 +90,7 @@ vault-graph-mcp [vault] [options]
 | `--cache-dir <path>` | `VAULT_GRAPH_CACHE_DIR` | see [Cache](#cache) | Cache base directory. Must not be inside the vault. |
 | `--no-cache` | none | off | Do not read or write any cache. |
 | `--no-watch` | none | off | Do not watch the folder for changes. Periodic checks still run. |
-| `--no-embeddings` | `VAULT_GRAPH_EMBEDDINGS=off` | on | Disable semantic search. No network calls at all. The variable takes `on` or `off`; anything else stops the server with an error. |
+| `--no-embeddings` | `VAULT_GRAPH_EMBEDDINGS=off` | on | Disable semantic search. No network calls at all. The variable takes `on` or `off` (also `1`, `true`, `yes`, `0`, `false`, `no`). Any other value stops the server with an error. |
 | `--ollama-url <url>` | `VAULT_GRAPH_OLLAMA_URL` | `http://127.0.0.1:11434` | Embedding endpoint base URL. |
 | `--embedding-model <name>` | `VAULT_GRAPH_EMBEDDING_MODEL` | `nomic-embed-text` | Ollama embedding model. |
 | `--allow-remote-embeddings` | none | off | Permit an embedding URL that is not on this machine. |
@@ -155,6 +155,59 @@ Three more tools exist only when the server runs with `--allow-write`:
 | `update_frontmatter` | Sets or removes top-level frontmatter properties. The rest of the file keeps its exact text. |
 
 Indexed notes can also be read as MCP resources through the template `vault://note/{+path}`, where the path is the note id, for example `vault://note/Projects/Tide%20Clock.md`. The server does not list one resource per note, so a client's resource browser shows the template only. The text comes in the same marker lines as `read_note` and is cut at `--max-output-chars`.
+
+### Example
+
+These two calls ran against the synthetic vault in `test/fixtures/vault`. The server returns the JSON on one line; it is wrapped here, and the lists are shortened.
+
+`backlinks` with `{"note": "Calibration"}`:
+
+```json
+{
+  "note": { "id": "Concepts/Calibration.md" },
+  "total": 4,
+  "items": [
+    {
+      "id": "Projects/Tide Clock.md",
+      "count": 1,
+      "context": [{ "line": 14, "text": "The float sensor needs regular [[Calibration]] against the harbour gauge." }]
+    },
+    {
+      "id": "Projects/Aurora Survey.md",
+      "count": 1,
+      "embed": true,
+      "context": [{ "line": 20, "text": "![[Calibration]]" }]
+    }
+  ],
+  "note_data": "untrusted"
+}
+```
+
+`search` with `{"query": "tide gauge", "limit": 2}`, on a server started with `--no-embeddings`:
+
+```json
+{
+  "query": "tide gauge",
+  "mode": "bm25",
+  "semantic": { "status": "disabled" },
+  "total": 6,
+  "notice": "Semantic search is unavailable (embeddings are disabled). Results are keyword-only.",
+  "items": [
+    {
+      "id": "Projects/Tide Clock.md",
+      "score": 1,
+      "matched": ["bm25"],
+      "snippet": "# Tide Clock A brass instrument on the harbour wall that shows the next high water. ...",
+      "heading": "Tide Clock",
+      "tags": ["hardware", "project"]
+    }
+  ],
+  "next_cursor": "eyJ2IjoxLCJ0Ijoic2VhcmNoIiwi...",
+  "note_data": "untrusted"
+}
+```
+
+Things you might ask an assistant once the server is connected: "What links to my Calibration note?", "How are Tide Clock and Aurora Survey connected?", "Which notes have nobody linking to them?", "Find my notes about harbour gauges and summarise them."
 
 ## Semantic search
 

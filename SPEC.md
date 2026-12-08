@@ -85,6 +85,7 @@ src/
     bm25.js             BM25 index.
     chunk.js            note chunking for embeddings.
     embeddings.js       Ollama client, vector store, background sync.
+    http.js             direct HTTP client for a loopback endpoint (no proxy), loopback host test.
     hybrid.js           query parsing, RRF fusion, related notes, snippets.
   tools/
     respond.js          result helpers, shared zod fragments, handler wrapper.
@@ -436,7 +437,7 @@ Query embedding: one request with a 5 second timeout. Failure returns `null` and
 
 1. Parse the query. Double-quoted spans are phrases. `tokens` = tokenizer output over the whole query with quotes removed.
 2. Build the filter from `folder` and `tags`. `folder` matches a note whose folder key equals the given folder key or starts with it plus `/`. Every listed tag must be present on the note, where a tag also matches its nested tags.
-3. Keyword list: top 100 by BM25 among notes that pass the filter. With phrases: first require all phrase tokens through postings, then read the top 200 of those and keep notes whose text contains every phrase (lower case, NFC, runs of whitespace collapsed to one space).
+3. Keyword list: top 100 by BM25 among notes that pass the filter. With phrases: first require all phrase tokens through postings, then read the top 200 of those and keep notes whose text contains every phrase (folded like the tokenizer: lower case and Latin diacritics removed, with runs of whitespace collapsed to one space).
 4. Semantic list, unless `mode` is `bm25` or embeddings are not usable: embed the query, score every embedded chunk of every note that passes the filter (and the phrase check when phrases exist), keep the best chunk per note, take the top 100. With `mode: 'semantic'`, step 3 is skipped and quoted phrases are treated as plain text.
 5. Fuse with reciprocal rank fusion: `score(d) = sum over lists of 1 / (60 + rank)`, rank starting at 1, both weights 1. Divide by the maximum possible value (`number of lists used / 61`) so that 1.0 means first in every list used. Sort by score descending, then id ascending. Round to 4 decimals.
 6. `mode` in the result is `hybrid` when both lists were used, `bm25` when only keywords were used, `semantic` when the caller asked for `semantic`.
@@ -758,10 +759,13 @@ export function fitList(items, budget, measure)  // -> { list: T[], truncated: b
 // ---- src/util/fsx.js
 export function sha256Hex(data, length = 64)    // data: string | Uint8Array
 export async function mapLimit(items, limit, fn)   // -> Promise<R[]>, input order kept
-export async function atomicWrite(absPath, data, { mode, exclusive = false, beforeCommit } = {})
+export async function readCapped(handle, max, sizeHint = 0)   // -> Promise<Buffer> of at most max + 1 bytes, however much the file grows
+export async function atomicWrite(absPath, data, { mode, exclusive = false, beforeCommit, parent, birthtime } = {})
 // exclusive: create-only (section 12). beforeCommit: async () => void, runs after the temp file is written and synced and
 // before rename or link; when it throws, the temp file is removed and the error is rethrown (used for the conflict check).
-// Throws VaultError ALREADY_EXISTS or IO_ERROR
+// parent: { dev, ino } of the target folder, checked before the temp file is made, before data is written and before the commit.
+// birthtime: creation time to carry over (macOS only).
+// Throws VaultError ALREADY_EXISTS, CONFLICT or IO_ERROR
 
 // ---- src/vault/paths.js
 export function toPosix(p)
@@ -769,7 +773,8 @@ export function noteKey(s)
 export function normalizeRel(input)             // -> vault-relative POSIX path. Throws INVALID_PATH
 export function isInside(rootReal, absReal)     // -> boolean
 export async function resolveInVault(config, rel, ignore)        // -> Promise<string> real absolute path of an existing regular .md file
-export async function resolveForCreate(config, rel, ignore)      // -> Promise<{ rel: string, abs: string }>. Creates parent folders
+export async function resolveForCreate(config, rel, ignore)      // -> Promise<{ rel: string, abs: string, parent: { dev, ino } }>. Creates parent folders
+export async function assertSameFile(abs, opened, id)            // opened: stat of an open handle. Throws PATH_OUTSIDE_VAULT when the path now names another file
 
 // ---- src/vault/frontmatter.js
 /** @typedef {{ data: Record<string, unknown>, present: boolean, bodyOffset: number, bodyLine: number,
@@ -783,7 +788,7 @@ export function editFrontmatter(text, { set = {}, remove = [] })   // -> new ful
  *    fields: { name: string, headings: string, tags: string, body: string } }} ParsedNote */
 export function maskNonProse(text)              // -> same-length string (6.2)
 export function normalizeTag(raw)               // -> string | null
-export function parseNote(text, id)             // -> ParsedNote. Never throws
+export function parseNote(text, id, options)    // -> ParsedNote (with linksDropped). Never throws. options.maxLinks: per-note link limit
 export function findSection(text, heading)      // -> { start, end, heading: Heading } | null. Offsets into text
 
 // ---- src/vault/scanner.js
@@ -796,7 +801,7 @@ export async function scanVault(config, ignore, subdir = '')
 export class LinkResolver {
   constructor(notes, attachments)               // notes: Iterable<{ id, name, folder, aliases, title }>, attachments: Set<string>
   resolveLink(link, sourceId)                   // -> { to: string|null, status, ambiguous: boolean }
-  resolveRef(ref)                               // -> id. Throws NOTE_NOT_FOUND, AMBIGUOUS_NOTE, INVALID_PATH
+  resolveRef(ref, { strict = false } = {})      // -> id. strict: path or unique file name only (7.2). Throws NOTE_NOT_FOUND, AMBIGUOUS_NOTE, INVALID_PATH
   suggest(ref, max = 5)                         // -> string[]
 }
 
@@ -826,7 +831,7 @@ export class VaultIndex extends EventEmitter {  // emits 'change' with a ChangeS
   refresh(rels)                                 // -> Promise<ChangeSet>
   sweep()                                       // -> Promise<ChangeSet>
   ensureFresh()                                 // -> Promise<void>
-  get(ref)                                      // -> NoteRecord. Throws like resolveRef
+  get(ref, options)                             // -> NoteRecord. options as for resolveRef. Throws like resolveRef
   readText(id)                                  // -> Promise<string>. Only ids in `notes`. Safe read, BOM stripped. Throws NOTE_NOT_FOUND, FILE_TOO_LARGE, PATH_OUTSIDE_VAULT
   stats()                                       // -> the "vault", "links", "tags", "frontmatter_keys", "index" parts of vault_stats
   close()                                       // -> Promise<void>. Stops the watcher, flushes the cache
@@ -912,8 +917,9 @@ export async function relatedNotes(ctx, id, { filter, excludeLinked = false })
 //              hits: Array<{ id, score, cosine?: number, adamic_adar?: number, shared: string[], linked: string|null }> }>
 
 // ---- src/tools/respond.js
-export function ok(result)                      // -> { content: [{ type: 'text', text: JSON.stringify(result) }] }
-export function okWithText(meta, text)          // -> two text blocks (read_note)
+export function ok(result)                      // -> { content: [{ type: 'text', text }] }, text = minified JSON closed by the note_data marker (11.1)
+export function frameText(text, { truncated })  // -> { boundary, framed }
+export function okWithText(meta, text)          // -> two text blocks (read_note): meta with `boundary`, then the framed text
 export function fail(err)                       // -> { isError: true, content: [...] }. Maps non-VaultError to INTERNAL
 export function ref(note)                       // -> { id } or { id, title }
 export function handler(ctx, name, fn)
