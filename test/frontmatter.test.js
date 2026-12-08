@@ -563,3 +563,35 @@ describe('editFrontmatter', () => {
     assert.deepEqual(parseFrontmatter(edited).data, { status: 'real' });
   });
 });
+
+describe('editFrontmatter: values and keys that other readers see differently', () => {
+  it('quotes strings that other YAML readers type as numbers', () => {
+    const values = ['02134', '0x1F', '0o17', '0777', '00', '.inf', '-.INF', '.NaN', '1_000', '1:30', '10:30:00', '+12', '1e3', '0b101', '-0x1f', '=', '<<'];
+    for (const value of values) {
+      const out = editFrontmatter('body\n', { set: { k: value } });
+      assert.equal(out, `---\nk: "${value}"\n---\nbody\n`, value);
+      assert.equal(parseFrontmatter(out).data.k, value);
+    }
+    const list = editFrontmatter('body\n', { set: { codes: ['007', 'abc', '0x10'] } });
+    assert.equal(list, '---\ncodes:\n  - "007"\n  - abc\n  - "0x10"\n---\nbody\n');
+  });
+
+  it('keeps ordinary strings, dates and versions plain', () => {
+    for (const value of ['draft', '2031-03-02', '1.2.3', 'v2', 'a1', 'x_1', '12 apples', 'inf', 'nan']) {
+      assert.equal(editFrontmatter('body\n', { set: { k: value } }), `---\nk: ${value}\n---\nbody\n`, value);
+    }
+    assert.equal(editFrontmatter('body\n', { set: { n: 2134, f: 1.5 } }), '---\nn: 2134\nf: 1.5\n---\nbody\n');
+  });
+
+  it('refuses a key that differs from an existing key only in letter case', () => {
+    const text = '---\nTags: [a]\nStatus: open\n---\nbody\n';
+    for (const changes of [{ set: { tags: ['b'] } }, { set: { status: 'done' } }, { remove: ['tags'] }]) {
+      assert.throws(
+        () => editFrontmatter(text, changes),
+        (/** @type {any} */ err) => err.code === 'INVALID_ARGUMENT' && /Use that spelling/.test(err.message),
+      );
+    }
+    assert.equal(editFrontmatter(text, { set: { Tags: ['b'] } }), '---\nTags:\n  - b\nStatus: open\n---\nbody\n');
+    assert.equal(editFrontmatter(text, { set: { other: 1 } }), '---\nTags: [a]\nStatus: open\nother: 1\n---\nbody\n');
+  });
+});

@@ -11,7 +11,7 @@ import path from 'node:path';
 import { checkEmbeddingsUrl } from '../config.js';
 import { silentLogger } from '../log.js';
 import { atomicWrite, sha256Hex } from '../util/fsx.js';
-import { ensureCacheDir } from '../vault/cache.js';
+import { ensureCacheDir, trustedCacheFile } from '../vault/cache.js';
 import { chunkText } from './chunk.js';
 
 /**
@@ -142,6 +142,7 @@ export class EmbeddingStore {
     const paths = this.cachePaths();
     if (!paths) return;
     try {
+      if (!(await trustedCacheFile(paths.json)) || !(await trustedCacheFile(paths.f32))) return;
       const meta = JSON.parse(await fs.readFile(paths.json, 'utf8'));
       if (!meta || meta.schema !== STORE_SCHEMA || meta.model !== this.model || meta.docPrefix !== this.docPrefix) return;
       const { dim, count, hashes } = meta;

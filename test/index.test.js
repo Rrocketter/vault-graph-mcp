@@ -1052,3 +1052,182 @@ describe('VaultIndex: the company vault', () => {
     assert.deepEqual(note.headings.map((h) => [h.text, h.line]), [['Windows Note', 5], ['Section', 9]]);
   });
 });
+
+describe('VaultIndex: renames that only change letter case', () => {
+  /** @returns {Promise<boolean>} true when the temp folder is on a case-insensitive file system */
+  async function caseInsensitive() {
+    const vault = await makeVault({ 'Probe.md': 'x\n' });
+    try {
+      await fs.lstat(path.join(vault.root, 'probe.md'));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      await vault.cleanup();
+    }
+  }
+
+  it('replaces the old spelling of a renamed note, whichever spelling the event names', async (t) => {
+    if (!(await caseInsensitive())) return t.skip('this file system is case-sensitive');
+    for (const events of [['Beta.md', 'beta.md'], ['Beta.md'], ['beta.md']]) {
+      const vault = await makeVault({ 'Alpha.md': '[[Beta]]\n', 'Beta.md': 'beta\n' });
+      const { index } = await openIndex(vault.root);
+      try {
+        await fs.rename(path.join(vault.root, 'Beta.md'), path.join(vault.root, 'beta.md'));
+        await index.refresh(events);
+        assert.deepEqual([...index.notes.keys()].sort(byCodePoint), ['Alpha.md', 'beta.md'], `events ${events.join(', ')}`);
+        const link = /** @type {any} */ (index.notes.get('Alpha.md')).links[0];
+        assert.deepEqual([link.to, link.ambiguous], ['beta.md', false]);
+      } finally {
+        await index.close();
+        await vault.cleanup();
+      }
+    }
+  });
+
+  it('replaces the old spelling of a renamed folder', async (t) => {
+    if (!(await caseInsensitive())) return t.skip('this file system is case-sensitive');
+    for (const events of [['Dir'], ['dir'], ['Dir', 'dir'], ['dir/A.md']]) {
+      const vault = await makeVault({ 'Dir/A.md': 'a\n', 'Dir/B.md': 'b [[A]]\n', 'Dir/pic.png': 'p', 'Top.md': 't\n' });
+      const { index } = await openIndex(vault.root);
+      try {
+        // Two steps: a direct rename that only changes the case is not possible everywhere.
+        await fs.rename(path.join(vault.root, 'Dir'), path.join(vault.root, 'dir-tmp'));
+        await fs.rename(path.join(vault.root, 'dir-tmp'), path.join(vault.root, 'dir'));
+        await index.refresh(events);
+        const ids = [...index.notes.keys()].sort(byCodePoint);
+        if (events.length === 1 && events[0] === 'dir/A.md') {
+          assert.deepEqual(ids, ['Dir/B.md', 'Top.md', 'dir/A.md'], 'only the named file is looked at, its old spelling goes');
+        } else {
+          assert.deepEqual(ids, ['Top.md', 'dir/A.md', 'dir/B.md'], `events ${events.join(', ')}`);
+          assert.deepEqual([...index.attachments], ['dir/pic.png']);
+        }
+        await index.sweep();
+        assert.deepEqual([...index.notes.keys()].sort(byCodePoint), ['Top.md', 'dir/A.md', 'dir/B.md']);
+      } finally {
+        await index.close();
+        await vault.cleanup();
+      }
+    }
+  });
+});
+
+describe('VaultIndex: a file and a folder that trade places', () => {
+  it('drops the notes of a folder that became a file, and a note that became a folder', async () => {
+    const vault = await makeVault({ 'Proj/A.md': 'a\n', 'Proj/B.md': 'b\n', 'Proj/pic.png': 'p', 'X.md': 'x\n', 'Keep.md': 'k\n' });
+    const { index } = await openIndex(vault.root);
+    try {
+      await fs.rm(path.join(vault.root, 'Proj'), { recursive: true });
+      await fs.writeFile(path.join(vault.root, 'Proj'), 'now a file');
+      await index.refresh(['Proj']);
+      assert.deepEqual([...index.notes.keys()].sort(byCodePoint), ['Keep.md', 'X.md']);
+      assert.deepEqual([...index.attachments], ['Proj']);
+
+      await fs.rm(path.join(vault.root, 'X.md'));
+      await fs.mkdir(path.join(vault.root, 'X.md'));
+      await fs.writeFile(path.join(vault.root, 'X.md', 'Inner.md'), 'inner\n');
+      await index.refresh(['X.md']);
+      assert.deepEqual([...index.notes.keys()].sort(byCodePoint), ['Keep.md', 'X.md/Inner.md']);
+    } finally {
+      await index.close();
+      await vault.cleanup();
+    }
+  });
+});
+
+describe('VaultIndex: limits', () => {
+  it('logs a warning once when the note limit cuts the vault', async () => {
+    /** @type {Array<[string, any]>} */
+    const warnings = [];
+    const log = { ...silentLog(), warn: (/** @type {string} */ msg, /** @type {any} */ extra) => warnings.push([msg, extra]) };
+    const index = new VaultIndex(makeConfig(FIXTURE_VAULT, { maxNotes: 5 }), log);
+    try {
+      await index.start();
+      const hits = () => warnings.filter(([msg]) => msg.includes('note limit reached'));
+      assert.equal(hits().length, 1);
+      assert.deepEqual(hits()[0][1], { limit: 5, skipped: 12 });
+      await index.sweep();
+      assert.equal(hits().length, 1, 'the same count is not logged again');
+    } finally {
+      await index.close();
+    }
+    const quiet = new VaultIndex(makeConfig(FIXTURE_VAULT), log);
+    try {
+      warnings.length = 0;
+      await quiet.start();
+      assert.equal(warnings.length, 0);
+    } finally {
+      await quiet.close();
+    }
+  });
+
+  it('caps links per note and in total, and reports what was left out', async () => {
+    const many = (/** @type {string} */ prefix, /** @type {number} */ n) => Array.from({ length: n }, (_, i) => `[[${prefix}${i}]]`).join('\n');
+    const vault = await makeVault({ 'A.md': many('a', 30), 'B.md': many('b', 30), 'C.md': many('c', 5), 'D.md': 'plain\n' });
+    const { index } = await openIndex(vault.root, { maxLinksPerNote: 20, maxLinksTotal: 45 });
+    try {
+      const count = (/** @type {string} */ id) => /** @type {any} */ (index.notes.get(id)).links.length;
+      assert.deepEqual([count('A.md'), count('B.md'), count('C.md')], [20, 20, 5]);
+      assert.equal(index.linkTotal, 45);
+      assert.equal(index.stats().index.skipped.links_over_limit, 20);
+      assert.equal(index.stats().links.unresolved_occurrences, 45);
+
+      // A fourth note finds no room. Removing a note frees room for the next change.
+      await fs.writeFile(path.join(vault.root, 'D.md'), many('d', 10));
+      await index.refresh(['D.md']);
+      assert.equal(count('D.md'), 0);
+      assert.equal(index.stats().index.skipped.links_over_limit, 30);
+      await fs.rm(path.join(vault.root, 'C.md'));
+      await fs.appendFile(path.join(vault.root, 'D.md'), '\n');
+      await index.refresh(['C.md', 'D.md']);
+      assert.equal(count('D.md'), 5);
+      assert.equal(index.linkTotal, 45);
+    } finally {
+      await index.close();
+      await vault.cleanup();
+    }
+  });
+
+  it('drops many attachments in one refresh without a quadratic scan', async () => {
+    /** @type {Record<string, string>} */
+    const files = { 'Note.md': 'n\n' };
+    for (let i = 0; i < 4000; i++) files[`assets/f${i}.bin`] = '';
+    const vault = await makeVault(files);
+    const { index } = await openIndex(vault.root);
+    try {
+      assert.equal(index.attachments.size, 4000);
+      await fs.rm(path.join(vault.root, 'assets'), { recursive: true });
+      const started = Date.now();
+      await index.refresh(Array.from({ length: 4000 }, (_, i) => `assets/f${i}.bin`));
+      assert.equal(index.attachments.size, 0);
+      assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+    } finally {
+      await index.close();
+      await vault.cleanup();
+    }
+  });
+});
+
+describe('VaultIndex: cache trust', () => {
+  it('ignores a cache file that other users can write', { skip: process.platform === 'win32' }, async () => {
+    const vault = await copyFixture();
+    const cacheDir = path.join(vault.base, 'cache');
+    try {
+      const first = await openIndex(vault.root, { cacheDir });
+      await first.index.close();
+      const file = path.join(cacheDir, 'index.json');
+      const second = await openIndex(vault.root, { cacheDir });
+      assert.equal(second.index.stats().index.from_cache, 17);
+      await second.index.close();
+
+      await fs.chmod(file, 0o666);
+      assert.equal(await loadIndexCache(first.config), null);
+      const third = await openIndex(vault.root, { cacheDir });
+      assert.equal(third.index.stats().index.from_cache, 0);
+      await third.index.close();
+      assert.equal((await fs.stat(file)).mode & 0o777, 0o600, 'the next save writes a private file again');
+    } finally {
+      await vault.cleanup();
+    }
+  });
+});

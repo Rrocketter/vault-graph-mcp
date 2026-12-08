@@ -664,6 +664,11 @@ export function parseFrontmatter(text) {
 // ---------------------------------------------------------------------------
 // Editing
 
+// Scalars that other YAML readers (YAML 1.1 and the 1.2 core schema) read as a number, where
+// this reader keeps a string: zero-padded, hex, octal, binary, underscores, base 60, infinity, NaN.
+const FOREIGN_NUMBER_RE =
+  /^(?:[-+]?[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?|[-+]?\.[0-9_]+(?:[eE][-+]?[0-9]+)?|[-+]?0[xX][0-9a-fA-F_]+|[-+]?0[oO][0-7_]+|[-+]?0[bB][01_]+|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
+
 /** @param {string} s */
 function plainSafe(s) {
   if (s === '' || s !== s.trim()) return false;
@@ -672,8 +677,8 @@ function plainSafe(s) {
   if (s.includes(': ') || s.includes(' #') || s.endsWith(':')) return false;
   if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(s)) return false;
   if (typePlain(s) !== s) return false;
-  if (NUMBER_RE.test(s)) return false;
-  if (/^(?:yes|no|on|off|y|n|true|false|null)$/i.test(s)) return false;
+  if (NUMBER_RE.test(s) || FOREIGN_NUMBER_RE.test(s)) return false;
+  if (/^(?:yes|no|on|off|y|n|true|false|null)$/i.test(s) || s === '=' || s === '<<') return false;
   if (s === '...' || s.startsWith('---')) return false;
   return true;
 }
@@ -859,6 +864,16 @@ export function editFrontmatter(text, { set = {}, remove = [] } = {}) {
     if (!block) throw new VaultError('INTERNAL', 'Frontmatter block could not be located');
     const spans = locateSpans(block.lines);
     const targeted = new Set([...setKeys, ...removeKeys]);
+    // Readers treat "Tags" and "tags" as one property. A second key that differs only in letter
+    // case would shadow the first one, so the caller has to use the spelling that is in the file.
+    const present = new Set(spans.map((span) => span.key));
+    for (const key of targeted) {
+      if (present.has(key)) continue;
+      const other = spans.find((span) => span.key.toLowerCase() === key.toLowerCase());
+      if (other) {
+        throw new VaultError('INVALID_ARGUMENT', `The frontmatter has the key "${other.key}". Use that spelling instead of "${key}".`);
+      }
+    }
     const seen = new Set();
     for (const span of spans) {
       if (!targeted.has(span.key)) continue;

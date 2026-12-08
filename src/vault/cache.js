@@ -49,6 +49,25 @@ export async function ensureCacheDir(dir) {
   }
 }
 
+/**
+ * A cache file is used only when it is a regular file that belongs to this
+ * user and that no other user can write. Where the platform has no user ids
+ * (Windows) only the file type is checked.
+ *
+ * @param {string} file
+ * @returns {Promise<boolean>}
+ */
+export async function trustedCacheFile(file) {
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile()) return false;
+    if (typeof process.getuid !== 'function') return true;
+    return stat.uid === process.getuid() && (stat.mode & 0o022) === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** @param {unknown} v */
 function isStringArray(v) {
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
@@ -73,10 +92,13 @@ function validRecord(r) {
     !Array.isArray(r.frontmatter) &&
     isStringArray(r.fmWarnings) &&
     Array.isArray(r.headings) &&
+    r.headings.every((h) => h && typeof h === 'object' && typeof h.text === 'string' && Number.isFinite(h.level) && Number.isFinite(h.line)) &&
     Array.isArray(r.links) &&
     r.links.every((l) => l && typeof l === 'object' && typeof l.target === 'string' && Number.isFinite(l.line)) &&
     Array.isArray(r.chunks) &&
-    r.chunks.every((c) => c && typeof c.hash === 'string' && Number.isFinite(c.start) && Number.isFinite(c.end)) &&
+    r.chunks.every(
+      (c) => c && typeof c.hash === 'string' && Number.isFinite(c.start) && Number.isFinite(c.end) && (c.heading === null || typeof c.heading === 'string'),
+    ) &&
     Number.isFinite(r.wordCount) &&
     Number.isFinite(r.size) &&
     Number.isFinite(r.mtimeMs) &&
@@ -96,7 +118,9 @@ function validRecord(r) {
 export async function loadIndexCache(config) {
   if (!config.cacheDir) return null;
   try {
-    const raw = await fs.readFile(path.join(config.cacheDir, INDEX_FILE), 'utf8');
+    const file = path.join(config.cacheDir, INDEX_FILE);
+    if (!(await trustedCacheFile(file))) return null;
+    const raw = await fs.readFile(file, 'utf8');
     const data = JSON.parse(raw);
     if (!data || typeof data !== 'object' || data.schema !== CACHE_SCHEMA) return null;
     if (data.configHash !== indexConfigHash(config) || !Array.isArray(data.notes)) return null;
@@ -104,6 +128,7 @@ export async function loadIndexCache(config) {
     const notes = new Map();
     for (const record of data.notes) {
       if (!validRecord(record)) continue;
+      if (!Number.isFinite(record.linksDropped) || record.linksDropped < 0) record.linksDropped = 0;
       // Rebuilt as one fixed literal, the same shape the index creates for a parsed note.
       record.links = record.links.map((/** @type {any} */ link) => ({
         kind: link.kind === 'md' ? 'md' : 'wiki',

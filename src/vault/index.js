@@ -19,7 +19,7 @@ import { chunkNote } from '../search/chunk.js';
 import { mapLimit, readCapped, sha256Hex } from '../util/fsx.js';
 import { createIgnore } from '../util/glob.js';
 import { loadIndexCache, saveIndexCache } from './cache.js';
-import { parseNote } from './parser.js';
+import { MAX_LINKS_PER_NOTE, parseNote } from './parser.js';
 import { assertSameFile, isInside, normalizeRel, noteKey, realRoot, resolveInVault, toPosix } from './paths.js';
 import { LinkResolver } from './resolver.js';
 import { scanVault } from './scanner.js';
@@ -41,6 +41,7 @@ import { startWatcher } from './watcher.js';
  * @property {string[]} fmWarnings
  * @property {Heading[]} headings
  * @property {Link[]} links
+ * @property {number} linksDropped links of this note that are over a limit and not indexed
  * @property {Chunk[]} chunks
  * @property {number} wordCount
  * @property {number} size
@@ -55,6 +56,17 @@ const SWEEP_AGE_UNWATCHED_MS = 10_000;
 const SWEEP_AGE_WATCHED_MS = 300_000;
 const CACHE_SAVE_DELAY_MS = 5_000;
 const BINARY_SNIFF_BYTES = 8192;
+/** Links kept in the whole index. Each one costs memory in the note, the graph and the unresolved table. */
+export const MAX_LINKS_TOTAL = 1_000_000;
+
+/**
+ * @param {unknown} value
+ * @param {number} fallback
+ * @returns {number} `value` when it is a whole number of at least 0
+ */
+function limitOf(value, fallback) {
+  return Number.isInteger(value) && /** @type {number} */ (value) >= 0 ? /** @type {number} */ (value) : fallback;
+}
 
 /** @param {number} ms */
 function isoSeconds(ms) {
@@ -93,6 +105,16 @@ export class VaultIndex extends EventEmitter {
     /** @type {(rel: string, isDir: boolean) => boolean} */
     this.ignore = createIgnore(config.ignore ?? []);
     this.watching = false;
+    // Fixed limits. The two config keys exist for tests and are not command line options.
+    const anyConfig = /** @type {any} */ (config);
+    this.limits = {
+      linksPerNote: limitOf(anyConfig.maxLinksPerNote, MAX_LINKS_PER_NOTE),
+      linksTotal: limitOf(anyConfig.maxLinksTotal, MAX_LINKS_TOTAL),
+    };
+    /** Number of links held by all note records. */
+    this.linkTotal = 0;
+    /** The over-limit count that was last written to the log. */
+    this.warnedOverLimit = 0;
 
     /** @type {() => void} */
     this.resolveReady = () => {};
@@ -267,7 +289,7 @@ export class VaultIndex extends EventEmitter {
       return null;
     }
     this.unreadable.delete(id);
-    const parsed = parseNote(file.text, id);
+    const parsed = parseNote(file.text, id, { maxLinks: this.limits.linksPerNote });
     const doc = buildDoc(parsed.fields);
     const chunks = chunkNote(file.text, parsed);
     return {
@@ -293,6 +315,7 @@ export class VaultIndex extends EventEmitter {
         status: /** @type {const} */ ('unresolved'),
         ambiguous: false,
       })),
+      linksDropped: parsed.linksDropped,
       chunks,
       wordCount: parsed.wordCount,
       size: file.size,
@@ -346,6 +369,10 @@ export class VaultIndex extends EventEmitter {
     }
 
     this.meta.skipped = scan.skipped;
+    if (scan.skipped.overLimit > 0 && scan.skipped.overLimit !== this.warnedOverLimit) {
+      this.log.warn('note limit reached, the rest of the vault is not indexed', { limit: this.config.maxNotes, skipped: scan.skipped.overLimit });
+    }
+    this.warnedOverLimit = scan.skipped.overLimit;
     if (cache) this.meta.fromCache = fromCache;
     this.lastSweepAt = Date.now();
     return this.apply({ upserts, removals, attachments: scan.attachments });
@@ -384,8 +411,8 @@ export class VaultIndex extends EventEmitter {
     const removals = new Set();
     /** @type {Set<string>} */
     const attachAdd = new Set();
-    /** @type {string[]} exact attachment paths to drop */
-    const attachRemove = [];
+    /** @type {Set<string>} exact attachment paths to drop */
+    const attachRemove = new Set();
     /** @type {string[]} attachment path prefixes to drop (with trailing slash) */
     const attachRemovePrefix = [];
     /** @type {Array<{ id: string, size: number, mtimeMs: number }>} */
@@ -397,12 +424,62 @@ export class VaultIndex extends EventEmitter {
       for (const id of this.notes.keys()) if (id.startsWith(prefix)) removals.add(id);
       attachRemovePrefix.push(prefix);
     };
+    /** @type {Set<string>|null} every folder that holds a known note or attachment, built on first use */
+    let knownFolders = null;
+    /** @param {string} rel */
+    const isKnownFolder = (rel) => {
+      if (!knownFolders) {
+        knownFolders = new Set();
+        const addAncestors = (/** @type {string} */ p) => {
+          let slash = p.lastIndexOf('/');
+          while (slash !== -1) {
+            const folder = p.slice(0, slash);
+            if (/** @type {Set<string>} */ (knownFolders).has(folder)) break;
+            /** @type {Set<string>} */ (knownFolders).add(folder);
+            slash = folder.lastIndexOf('/');
+          }
+        };
+        for (const id of this.notes.keys()) addAncestors(id);
+        for (const attachment of this.attachments) addAncestors(attachment);
+      }
+      return knownFolders.has(rel);
+    };
+    /** @type {Map<string, string>|null} lower-case path of every known attachment, built on first use */
+    let attachmentsByLower = null;
+    /**
+     * Adds an attachment. A known attachment whose path differs only in letter case is looked at again.
+     * @param {string} rel
+     */
+    const addAttachment = (rel) => {
+      attachAdd.add(rel);
+      if (this.attachments.has(rel)) return;
+      if (!attachmentsByLower) {
+        attachmentsByLower = new Map();
+        for (const known of this.attachments) attachmentsByLower.set(known.toLowerCase(), known);
+      }
+      const twin = attachmentsByLower.get(rel.toLowerCase());
+      if (twin !== undefined && twin !== rel) enqueue(twin);
+    };
+    /** Paths to look at. Grows while it is walked: canonical spellings and same-name notes are added. */
+    const queue = [...new Set(cleaned)];
+    const queued = new Set(queue);
+    /** @param {string} rel */
+    const enqueue = (rel) => {
+      if (queued.has(rel)) return;
+      queued.add(rel);
+      queue.push(rel);
+    };
     /** @param {{ id: string, size: number, mtimeMs: number }} file */
     const consider = (file) => {
       const existing = this.notes.get(file.id);
       if (existing) {
         if (existing.size !== file.size || existing.mtimeMs !== file.mtimeMs) toRead.push(file);
         return;
+      }
+      // A known note whose path differs only in letter case may be this file under its old
+      // name (a case-only rename on a case-insensitive file system). Look at it again.
+      for (const twin of this.resolver.byPath.get(noteKey(file.id)) ?? []) {
+        if (twin !== file.id && this.notes.has(twin)) enqueue(twin);
       }
       if (this.notes.size + pendingNew >= this.config.maxNotes) {
         this.meta.skipped = { ...this.meta.skipped, overLimit: this.meta.skipped.overLimit + 1 };
@@ -412,7 +489,8 @@ export class VaultIndex extends EventEmitter {
       toRead.push(file);
     };
 
-    for (const rel of [...new Set(cleaned)]) {
+    for (let next = 0; next < queue.length; next++) {
+      const rel = queue[next];
       const abs = path.join(root, ...rel.split('/'));
       let stat = null;
       try {
@@ -420,14 +498,34 @@ export class VaultIndex extends EventEmitter {
       } catch {
         stat = null;
       }
+      if (stat && !stat.isSymbolicLink()) {
+        // On a case-insensitive file system the old spelling of a renamed file still answers.
+        // The index uses the spelling on disk, as the scanner does.
+        /** @type {string|null} */
+        let canonical = null;
+        try {
+          const real = await fs.realpath(abs);
+          if (real !== root && isInside(root, real)) canonical = toPosix(path.relative(root, real));
+        } catch {
+          canonical = null;
+        }
+        if (canonical !== rel) {
+          stat = null;
+          if (canonical !== null) enqueue(canonical);
+        }
+      }
       if (!stat || stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) {
         if (this.notes.has(rel)) removals.add(rel);
         this.unreadable.delete(rel);
-        attachRemove.push(rel);
+        attachRemove.add(rel);
         dropUnder(`${rel}/`);
         continue;
       }
       if (stat.isDirectory()) {
+        // A folder took the place of a file with this name.
+        if (this.notes.has(rel)) removals.add(rel);
+        this.unreadable.delete(rel);
+        attachRemove.add(rel);
         if (this.ignore(rel, true)) continue;
         let scan;
         try {
@@ -439,13 +537,16 @@ export class VaultIndex extends EventEmitter {
         const seen = new Set(scan.files.map((f) => f.id));
         for (const id of this.notes.keys()) if (id.startsWith(`${rel}/`) && !seen.has(id)) removals.add(id);
         attachRemovePrefix.push(`${rel}/`);
-        for (const attachment of scan.attachments) attachAdd.add(attachment);
+        for (const attachment of scan.attachments) addAttachment(attachment);
         for (const file of scan.files) consider(file);
         continue;
       }
+      // A file took the place of a folder with this name.
+      if (isKnownFolder(rel)) dropUnder(`${rel}/`);
       if (this.ignore(rel, false)) continue;
       if (!rel.toLowerCase().endsWith('.md')) {
-        attachAdd.add(rel);
+        if (this.notes.has(rel)) removals.add(rel);
+        addAttachment(rel);
         continue;
       }
       if (stat.size > this.config.maxFileSize) {
@@ -465,7 +566,7 @@ export class VaultIndex extends EventEmitter {
     /** @type {Set<string>} */
     const attachments = new Set();
     for (const attachment of this.attachments) {
-      if (attachRemove.includes(attachment)) continue;
+      if (attachRemove.has(attachment)) continue;
       if (attachRemovePrefix.some((prefix) => attachment.startsWith(prefix))) continue;
       attachments.add(attachment);
     }
@@ -490,7 +591,9 @@ export class VaultIndex extends EventEmitter {
     const incoming = new Set(upserts.map((r) => r.id));
     for (const id of removals) {
       if (incoming.has(id)) continue;
-      if (this.notes.delete(id)) {
+      const gone = this.notes.get(id);
+      if (gone && this.notes.delete(id)) {
+        this.linkTotal -= gone.links.length;
         this.bm25.remove(id);
         removed.push(id);
       }
@@ -504,6 +607,14 @@ export class VaultIndex extends EventEmitter {
         old.size = record.size;
         continue;
       }
+      if (old) this.linkTotal -= old.links.length;
+      // Links over the total limit are dropped from the note that comes last.
+      const room = Math.max(0, this.limits.linksTotal - this.linkTotal);
+      if (record.links.length > room) {
+        record.linksDropped = (record.linksDropped ?? 0) + record.links.length - room;
+        record.links.length = room;
+      }
+      this.linkTotal += record.links.length;
       this.notes.set(record.id, record);
       this.bm25.add(record.id, record.doc);
       (old ? modified : added).push(record.id);
@@ -643,6 +754,7 @@ export class VaultIndex extends EventEmitter {
     let words = 0;
     let ambiguous = 0;
     let occurrences = 0;
+    let linksOverLimit = 0;
     /** @type {Set<string>} */
     const folders = new Set();
     /** @type {Map<string, number>} */
@@ -660,6 +772,7 @@ export class VaultIndex extends EventEmitter {
       }
       for (const tag of note.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
       for (const key of Object.keys(note.frontmatter)) keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
+      linksOverLimit += note.linksDropped ?? 0;
       for (const link of note.links) {
         if (link.status === 'note') occurrences++;
         if (link.ambiguous) ambiguous++;
@@ -694,6 +807,7 @@ export class VaultIndex extends EventEmitter {
           too_large: this.meta.skipped.tooLarge,
           unreadable: this.unreadable.size,
           over_limit: this.meta.skipped.overLimit,
+          links_over_limit: linksOverLimit,
         },
       },
     };

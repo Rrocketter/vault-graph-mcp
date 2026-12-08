@@ -1309,7 +1309,7 @@ describe('note tools on the fixture vault', () => {
       assert.ok(stats.index.build_ms >= 0);
       assert.equal(stats.index.from_cache, 0);
       assert.equal(stats.index.watching, false);
-      assert.deepEqual(sorted(Object.keys(stats.index.skipped)), ['ignored', 'over_limit', 'symlinks', 'too_large', 'unreadable']);
+      assert.deepEqual(sorted(Object.keys(stats.index.skipped)), ['ignored', 'links_over_limit', 'over_limit', 'symlinks', 'too_large', 'unreadable']);
       assert.equal(stats.index.skipped.symlinks, 0);
       assert.ok(stats.index.skipped.ignored >= 3, 'the dot folders are counted as ignored');
       assert.equal(stats.semantic.status, 'disabled');
