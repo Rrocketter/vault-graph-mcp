@@ -115,6 +115,19 @@ function fitError(ctx, err) {
 }
 
 /**
+ * @param {unknown} err
+ * @returns {string[]} the "at ..." lines of the stack, without the message. Paths of source files only
+ */
+function stackFrames(err) {
+  if (!(err instanceof Error) || typeof err.stack !== 'string') return [];
+  return err.stack
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('at '))
+    .slice(0, 12);
+}
+
+/**
  * Wraps a tool function: waits for the index, catches errors and enforces the output cap.
  *
  * @param {Ctx} ctx
@@ -139,9 +152,10 @@ export function handler(ctx, name, fn) {
       return result;
     } catch (err) {
       if (!(err instanceof VaultError)) {
-        // The message of an unexpected error can quote file content or a full path, so it is logged at debug level only.
+        // The message of an unexpected error can quote file content or a full path. It is never logged:
+        // the debug level gets the stack frames only, without the message line.
         ctx.log.error('tool failed', { tool: name, error: err instanceof Error ? err.name : 'unknown', code: fsErrorCode(err) });
-        ctx.log.debug('tool failure detail', { tool: name, stack: err instanceof Error ? err.stack : undefined });
+        ctx.log.debug('tool failure detail', { tool: name, frames: stackFrames(err) });
       }
       return fail(fitError(ctx, err));
     }

@@ -411,15 +411,37 @@ describe('configuration', () => {
     await expectCode(loadConfig([link, '--cache-dir', path.join(link, 'cache')], env), 'INVALID_ARGUMENT');
   });
 
+  it('rejects an unknown value of VAULT_GRAPH_EMBEDDINGS', async () => {
+    const bad = await run([FIXTURE_VAULT, '--check', '--no-cache'], { env: { VAULT_GRAPH_EMBEDDINGS: 'disabled' } });
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /VAULT_GRAPH_EMBEDDINGS must be "on" or "off"/);
+    assert.equal(bad.stdout, '');
+    for (const value of ['off', 'OFF', '0', 'no', 'false']) {
+      assert.equal(parseCli([FIXTURE_VAULT], { VAULT_GRAPH_EMBEDDINGS: value }).options.embeddings, false, value);
+    }
+    for (const value of ['on', '1', 'yes', 'TRUE', '', '  ']) {
+      assert.equal(parseCli([FIXTURE_VAULT], { VAULT_GRAPH_EMBEDDINGS: value }).options.embeddings, true, JSON.stringify(value));
+    }
+  });
+
+  it('--check reports the semantic state as not checked, because it sends no request', async () => {
+    const port = await deadPort();
+    const result = await run([FIXTURE_VAULT, '--check', '--no-cache', '--ollama-url', `http://127.0.0.1:${port}`]);
+    assert.equal(result.code, 0, result.stderr);
+    const stats = JSON.parse(result.stdout);
+    assert.equal(stats.semantic.status, 'not_checked');
+    assert.equal(stats.semantic.coverage, 0);
+  });
+
   it('derives the cache location from the vault path and the platform', () => {
     const real = '/srv/notes/vault';
     assert.equal(vaultHash(real), createHash('sha256').update(real).digest('hex').slice(0, 16));
     assert.match(vaultHash(real), /^[0-9a-f]{16}$/);
     assert.notEqual(vaultHash(real), vaultHash(`${real}2`));
-    assert.equal(defaultCacheBase({ XDG_CACHE_HOME: '/x/cache' }, 'linux', '/home/u'), path.join('/x/cache', 'vault-graph-mcp'));
-    assert.equal(defaultCacheBase({}, 'linux', '/home/u'), path.join('/home/u', '.cache', 'vault-graph-mcp'));
-    assert.equal(defaultCacheBase({}, 'darwin', '/Users/u'), path.join('/Users/u', '.cache', 'vault-graph-mcp'));
-    assert.equal(defaultCacheBase({ XDG_CACHE_HOME: '' }, 'linux', '/home/u'), path.join('/home/u', '.cache', 'vault-graph-mcp'));
+    assert.equal(defaultCacheBase({ XDG_CACHE_HOME: '/x/cache' }, 'linux', '/home/u'), path.posix.join('/x/cache', 'vault-graph-mcp'));
+    assert.equal(defaultCacheBase({}, 'linux', '/home/u'), path.posix.join('/home/u', '.cache', 'vault-graph-mcp'));
+    assert.equal(defaultCacheBase({}, 'darwin', '/Users/u'), path.posix.join('/Users/u', '.cache', 'vault-graph-mcp'));
+    assert.equal(defaultCacheBase({ XDG_CACHE_HOME: '' }, 'linux', '/home/u'), path.posix.join('/home/u', '.cache', 'vault-graph-mcp'));
     const windows = defaultCacheBase({ LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, 'win32', 'C:\\Users\\u');
     assert.ok(windows.startsWith('C:\\Users\\u\\AppData\\Local'));
     assert.match(windows, /vault-graph-mcp[\\/]Cache$/);

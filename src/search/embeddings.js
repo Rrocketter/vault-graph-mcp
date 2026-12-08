@@ -13,6 +13,7 @@ import { silentLogger } from '../log.js';
 import { atomicWrite, sha256Hex } from '../util/fsx.js';
 import { ensureCacheDir, trustedCacheFile } from '../vault/cache.js';
 import { chunkText } from './chunk.js';
+import { directFetch, isLoopbackHost } from './http.js';
 
 /**
  * @typedef {{ status: 'ready'|'indexing'|'unavailable'|'disabled', model?: string, coverage?: number, reason?: string }} SemanticStatus
@@ -64,12 +65,13 @@ export class EmbeddingStore {
   /**
    * @param {import('../config.js').Config} config
    * @param {import('../log.js').Logger} [log]
-   * @param {{ fetch?: typeof globalThis.fetch }} [options]
+   * @param {{ fetch?: typeof globalThis.fetch }} [options] `fetch`: replaces the HTTP client (tests)
    */
-  constructor(config, log = silentLogger, { fetch = globalThis.fetch } = {}) {
+  constructor(config, log = silentLogger, { fetch } = {}) {
     this.config = config;
     this.log = log ?? silentLogger;
-    this.fetch = fetch;
+    /** @type {(url: string, init: any) => Promise<{ status: number, ok: boolean, json(): Promise<any> }>} */
+    this.fetch = fetch ?? globalThis.fetch;
     const settings = config.embeddings ?? /** @type {any} */ ({});
     this.enabled = settings.enabled === true;
     this.model = String(settings.model ?? '');
@@ -87,6 +89,12 @@ export class EmbeddingStore {
         const url = checkEmbeddingsUrl(String(settings.url ?? ''), settings.allowRemote === true);
         this.host = url.host;
         this.endpoint = new URL('api/embed', url.href.endsWith('/') ? url.href : `${url.href}/`).href;
+        if (isLoopbackHost(url.hostname)) {
+          // A loopback request must never go through a proxy from the environment.
+          if (!fetch) this.fetch = directFetch;
+        } else if (url.protocol === 'http:') {
+          this.log.warn('embedding requests go to a remote host over plain http: note text is sent unencrypted', { host: this.host });
+        }
       } catch {
         this.blocked = 'embedding URL is not allowed';
       }
@@ -113,6 +121,8 @@ export class EmbeddingStore {
     this.inflight = new Set();
     /** Bumped whenever vectors or the index change. */
     this.version = 0;
+    /** Number of vectors stored by the sync loop so far. */
+    this.stored = 0;
     /** @type {{ version: number, chunks: number, embedded: number }|null} */
     this.countCache = null;
     /** @type {{ version: number, vectors: Map<string, Float32Array> }|null} */
@@ -252,10 +262,11 @@ export class EmbeddingStore {
         if (this.dirty || this.hasUnreferenced()) await this.save();
         return;
       }
-      const before = this.vectors.size;
+      // Counted, not read from the map size: a change of dimension clears the map first.
+      const before = this.stored;
       const ok = await this.embedMissing(missing);
       if (!ok) return;
-      if (this.vectors.size === before) {
+      if (this.stored === before) {
         // Nothing could be embedded (files changed under us). A later change event tries again.
         if (this.dirty) await this.save();
         return;
@@ -330,6 +341,7 @@ export class EmbeddingStore {
     }
     this.dim = dim;
     for (let i = 0; i < batch.length; i++) this.vectors.set(batch[i].hash, normalize(vectors[i]));
+    this.stored += batch.length;
     this.version++;
     this.dirty = true;
     this.unsaved += batch.length;

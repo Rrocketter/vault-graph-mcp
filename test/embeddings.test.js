@@ -18,6 +18,7 @@ import {
   keywordEmbed,
   makeConfig,
   makeTempDir,
+  makeVault,
   settleEmbeddings,
   silentLog,
   sleep,
@@ -555,6 +556,36 @@ describe('EmbeddingStore: cache', () => {
       assert.equal(meta.dim, 8);
       assert.equal(meta.count, before + 1);
       assert.equal((await fs.stat(path.join(dir, /** @type {string} */ (names.find((name) => name.endsWith('.f32')))))).size, (before + 1) * 8 * 4);
+    } finally {
+      await wide.close();
+      await narrow.close();
+      await vault.cleanup();
+    }
+  });
+
+  it('finishes the sync when a dimension change stores as many vectors as it clears', async () => {
+    /** @type {Record<string, string>} */
+    const files = {};
+    for (let i = 0; i < 16; i++) files[`Old ${i}.md`] = `Old note number ${i} about topic ${i}.\n`;
+    const vault = await makeVault(files);
+    const cacheDir = path.join(vault.base, 'cache');
+    const wide = await startFakeOllama({ dim: 32 });
+    const narrow = await startFakeOllama({ dim: 16 });
+    try {
+      const first = await openStore(vault.root, { cacheDir, embeddings: { url: wide.url } });
+      assert.deepEqual(first.store.counts(), { chunks: 16, embedded: 16 });
+      await first.close();
+      /** @type {Record<string, string>} */
+      const more = {};
+      for (let i = 0; i < 16; i++) more[`New ${i}.md`] = `New note number ${i} about subject ${i}.\n`;
+      await writeFiles(vault.root, more);
+      const second = await openStore(vault.root, { cacheDir, embeddings: { url: narrow.url } });
+      try {
+        assert.deepEqual(second.store.status(), { status: 'ready', model: 'nomic-embed-text', coverage: 1 });
+        assert.deepEqual(second.store.counts(), { chunks: 32, embedded: 32 });
+      } finally {
+        await second.close();
+      }
     } finally {
       await wide.close();
       await narrow.close();

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { HELP_TEXT, loadConfig, parseCli } from './config.js';
-import { VaultError } from './errors.js';
+import { VaultError, fsErrorCode } from './errors.js';
 import { VERSION, closeContext, createContext, createServer, startContext } from './server.js';
 import { buildVaultStats } from './tools/notes.js';
 
@@ -46,7 +46,10 @@ async function runCheck(config) {
     await ctx.embeddings.load();
     ctx.embeddings.index = ctx.index;
     ctx.embeddings.version++;
-    await writeOut(`${JSON.stringify(buildVaultStats(ctx))}\n`);
+    const stats = buildVaultStats(ctx);
+    // No request is made in this mode, so the state of the embedding backend is not known.
+    if (stats.semantic.status === 'indexing') stats.semantic.status = 'not_checked';
+    await writeOut(`${JSON.stringify(stats)}\n`);
     return 0;
   } catch (err) {
     process.stderr.write(`vault-graph-mcp: ${err instanceof VaultError ? err.message : 'the vault could not be indexed'}\n`);
@@ -93,7 +96,8 @@ function runServer(config) {
     process.stdin.once('end', () => stop(0));
     process.stdin.once('close', () => stop(0));
     process.on('unhandledRejection', (reason) => {
-      ctx.log.error('unhandled rejection', { error: reason instanceof Error ? `${reason.name}: ${reason.message}` : 'unknown' });
+      // The message of a file system error holds an absolute path, so only the kind of error is logged.
+      ctx.log.error('unhandled rejection', { error: reason instanceof Error ? reason.name : 'unknown', code: fsErrorCode(reason) });
     });
 
     server
@@ -109,7 +113,7 @@ function runServer(config) {
         return startContext(ctx);
       })
       .catch((err) => {
-        ctx.log.error('server could not start', { error: err instanceof Error ? `${err.name}: ${err.message}` : 'unknown' });
+        ctx.log.error('server could not start', { error: err instanceof Error ? err.name : 'unknown', code: fsErrorCode(err) });
         stop(1);
       });
   });
@@ -155,7 +159,7 @@ if (isEntry) {
   main().then(
     (code) => process.exit(code),
     (err) => {
-      process.stderr.write(`vault-graph-mcp: fatal: ${err instanceof Error ? err.message : 'unknown error'}\n`);
+      process.stderr.write(`vault-graph-mcp: fatal: ${err instanceof VaultError ? err.message : err instanceof Error ? `${err.name} (${fsErrorCode(err)})` : 'unknown error'}\n`);
       process.exit(1);
     },
   );

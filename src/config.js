@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { VaultError } from './errors.js';
+import { isLoopbackHost } from './search/http.js';
 import { sha256Hex } from './util/fsx.js';
 
 /**
@@ -180,7 +181,11 @@ export function parseCli(argv, env = {}) {
   if (!LOG_LEVELS.includes(logLevel)) throw usage(`--log-level must be one of ${LOG_LEVELS.join(', ')}`);
 
   const envEmbeddings = (env.VAULT_GRAPH_EMBEDDINGS ?? '').trim().toLowerCase();
-  const noEmbeddings = values['no-embeddings'] === true || ['off', '0', 'false', 'no'].includes(envEmbeddings);
+  const embeddingsOff = ['off', '0', 'false', 'no'].includes(envEmbeddings);
+  if (envEmbeddings !== '' && !embeddingsOff && !['on', '1', 'true', 'yes'].includes(envEmbeddings)) {
+    throw usage('VAULT_GRAPH_EMBEDDINGS must be "on" or "off"');
+  }
+  const noEmbeddings = values['no-embeddings'] === true || embeddingsOff;
   const noCache = values['no-cache'] === true;
   const noWatch = values['no-watch'] === true;
 
@@ -238,7 +243,7 @@ export function checkEmbeddingsUrl(url, allowRemote = false) {
     throw usage('embedding URL must not contain a user name or password');
   }
   const host = parsed.hostname;
-  const loopback = host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  const loopback = isLoopbackHost(host);
   if (!loopback && !allowRemote) {
     throw usage(
       `embedding URL host "${host}" is not a loopback address. Note text would leave this machine. ` +

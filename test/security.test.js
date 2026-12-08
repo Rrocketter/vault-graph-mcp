@@ -1,7 +1,9 @@
 // @ts-check
 // Security model of SPEC section 13, checked through the public tool surface.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
@@ -26,6 +28,7 @@ import {
   makeVault,
   openContext,
   silentLog,
+  startFakeOllama,
   trySymlink,
   writeFiles,
 } from './helpers.js';
@@ -622,6 +625,52 @@ describe('network use', () => {
     });
     assert.notEqual(allowed.status().status, 'unavailable', 'the same URL is accepted once remote embeddings are allowed');
     await allowed.close();
+  });
+});
+
+describe('network use: proxies from the environment', () => {
+  it('sends a loopback embedding request straight to the endpoint, not to HTTP_PROXY', async () => {
+    /** @type {string[]} */
+    const proxied = [];
+    const proxy = net.createServer((socket) => {
+      socket.once('data', (data) => {
+        proxied.push(data.toString('latin1').split('\r\n')[0]);
+        socket.end('HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n');
+      });
+      socket.on('error', () => {});
+    });
+    await new Promise((resolve) => proxy.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const proxyUrl = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (proxy.address()).port}`;
+    const ollama = await startFakeOllama({ dim: 8 });
+    try {
+      const script = `
+        import { EmbeddingStore } from ${JSON.stringify(new URL('../src/search/embeddings.js', import.meta.url).href)};
+        const config = { cacheDir: null, embeddings: { enabled: true, url: process.argv[1], model: 'nomic-embed-text', allowRemote: false,
+          docPrefix: '', queryPrefix: '', batchSize: 16, batchTimeoutMs: 5000, queryTimeoutMs: 5000 } };
+        const store = new EmbeddingStore(config);
+        try {
+          const vectors = await store.request(['proxymarker text'], 5000);
+          console.log('ok ' + vectors[0].length);
+        } catch (err) {
+          console.log('failed ' + (err && err.reason));
+        }
+      `;
+      const env = { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl };
+      delete env.NO_PROXY;
+      delete env.no_proxy;
+      // Not spawnSync: the fake servers run in this process and must keep answering.
+      const child = await new Promise((resolve) => {
+        execFile(process.execPath, ['--input-type=module', '-e', script, ollama.url], { env, encoding: 'utf8', timeout: 30000 }, (error, stdout, stderr) =>
+          resolve({ stdout: String(stdout), stderr: String(stderr) }),
+        );
+      });
+      assert.equal(child.stdout.trim(), 'ok 8', `stderr: ${child.stderr.slice(0, 300)}`);
+      assert.deepEqual(proxied, [], 'the proxy saw no request');
+      assert.deepEqual(ollama.inputs(), ['proxymarker text']);
+    } finally {
+      await ollama.close();
+      await new Promise((resolve) => proxy.close(() => resolve(undefined)));
+    }
   });
 });
 
