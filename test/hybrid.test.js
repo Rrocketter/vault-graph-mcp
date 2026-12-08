@@ -411,6 +411,7 @@ describe('hybridSearch: unreachable backend', () => {
   it('adds no notice when the caller asked for bm25', async () => {
     const result = await callJson(client, 'search', { query: 'calibration', mode: 'bm25' });
     assert.equal(result.mode, 'bm25');
+    assert.ok(!('notice' in result));
     assert.equal(result.items[0].id, ID.CA);
   });
 
