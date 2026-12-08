@@ -1,0 +1,58 @@
+{
+  "manifest_version": "0.3",
+  "name": "vault-graph-mcp",
+  "display_name": "Vault Graph",
+  "version": "0.2.0",
+  "description": "Let Claude search, read and traverse your Obsidian vault as a knowledge graph.",
+  "long_description": "Gives Claude read-only access to a folder of Markdown notes (an Obsidian vault) as a link graph: keyword and optional local semantic search, backlinks, link paths between notes, related notes, hubs, orphans and unresolved links. Reads the files directly, so Obsidian does not have to be running. Nothing leaves your machine.",
+  "author": { "name": "Rahul Gupta", "url": "https://github.com/Rrocketter" },
+  "repository": { "type": "git", "url": "https://github.com/Rrocketter/vault-graph-mcp" },
+  "homepage": "https://github.com/Rrocketter/vault-graph-mcp#readme",
+  "documentation": "https://github.com/Rrocketter/vault-graph-mcp#readme",
+  "support": "https://github.com/Rrocketter/vault-graph-mcp/issues",
+  "license": "MIT",
+  "keywords": ["obsidian", "notes", "markdown", "knowledge-graph", "backlinks", "search", "second-brain"],
+  "server": {
+    "type": "node",
+    "entry_point": "server/src/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/src/index.js"],
+      "env": {
+        "VAULT_GRAPH_VAULT": "${user_config.vault_path}",
+        "VAULT_GRAPH_EMBEDDINGS": "${user_config.semantic_search}"
+      }
+    }
+  },
+  "user_config": {
+    "vault_path": {
+      "type": "directory",
+      "title": "Obsidian vault folder",
+      "description": "The folder that holds your notes. It is the one that contains a .obsidian folder.",
+      "required": true
+    },
+    "semantic_search": {
+      "type": "boolean",
+      "title": "Semantic search",
+      "description": "Use a local Ollama with the nomic-embed-text model for search by meaning. Keyword search and every graph tool work without it.",
+      "default": true
+    }
+  },
+  "tools": [
+    { "name": "vault_overview", "description": "Summary of the vault: counts, folders, tags, search status." },
+    { "name": "vault_search", "description": "Search notes by keywords and by meaning." },
+    { "name": "vault_read_note", "description": "Read a note or one section of it." },
+    { "name": "vault_list_notes", "description": "List notes by folder, tag, property, name or date." },
+    { "name": "vault_links", "description": "Backlinks and outgoing links of a note." },
+    { "name": "vault_neighbors", "description": "Notes within a few link hops of a note." },
+    { "name": "vault_subgraph", "description": "Nodes and edges around a note, for diagrams." },
+    { "name": "vault_find_path", "description": "Shortest chain of links between two notes." },
+    { "name": "vault_related_notes", "description": "Notes related by shared links or similar meaning." },
+    { "name": "vault_graph_report", "description": "Hubs, orphans and unresolved links." }
+  ],
+  "compatibility": {
+    "claude_desktop": ">=0.10.0",
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": { "node": ">=20.0.0" }
+  }
+}

@@ -1,7 +1,8 @@
 {
   "name": "vault-graph-mcp",
   "version": "0.2.0",
-  "description": "MCP server that gives AI assistants graph-aware and semantic access to a folder of Markdown notes (Obsidian vault). No Obsidian app or plugin required.",
+  "mcpName": "io.github.Rrocketter/vault-graph-mcp",
+  "description": "MCP server that lets Claude and other AI assistants search, read and traverse an Obsidian vault as a knowledge graph: backlinks, link paths, hubs, orphans and hybrid search. Works without the Obsidian app.",
   "license": "MIT",
   "author": "Rahul Gupta (https://github.com/Rrocketter)",
   "repository": {
@@ -28,7 +29,9 @@
   "files": [
     "src",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md",
+    "llms.txt"
   ],
   "engines": {
     "node": ">=20"
@@ -36,23 +39,34 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test",
+    "eval": "node eval/tool-selection.mjs",
+    "build:mcpb": "node scripts/build-mcpb.mjs",
     "prepublishOnly": "node --test"
   },
   "keywords": [
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "obsidian",
+    "obsidian-mcp",
+    "obsidian-vault",
     "markdown",
+    "notes",
     "knowledge-graph",
     "backlinks",
     "wikilinks",
-    "bm25",
+    "second-brain",
+    "pkm",
+    "zettelkasten",
     "semantic-search",
+    "rag",
+    "ai-memory",
+    "claude",
+    "cursor",
     "ollama"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
-  },
-  "mcpName": "io.github.Rrocketter/vault-graph-mcp"
+  }
 }
