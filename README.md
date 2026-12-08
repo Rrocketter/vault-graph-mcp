@@ -13,24 +13,30 @@ There are two runtime dependencies (`@modelcontextprotocol/sdk` and `zod`) and n
 
 ## Install and run
 
-Run it with `npx`, giving the vault folder as the first argument:
+The package is not on the npm registry yet, so install it from a clone of this repository:
 
 ```sh
-npx -y vault-graph-mcp /path/to/vault
+git clone <url of this repository>
+cd vault-graph-mcp
+npm install
+```
+
+Then run it with Node, giving the vault folder as the first argument. Use absolute paths, because an MCP client does not start the server in your shell's working directory.
+
+```sh
+node /path/to/vault-graph-mcp/src/index.js /path/to/vault
 ```
 
 The server speaks MCP over stdio, so you normally do not start it by hand. Your MCP client starts it. To check that a vault indexes correctly before you wire it into a client, use `--check`. It builds the index, prints the statistics as JSON and exits:
 
 ```sh
-npx -y vault-graph-mcp /path/to/vault --check
+node /path/to/vault-graph-mcp/src/index.js /path/to/vault --check
 ```
-
-To run from a clone of this repository instead, replace `npx -y vault-graph-mcp` with `node /path/to/vault-graph-mcp/src/index.js` in every example below. Run `npm install` in the clone first.
 
 ### Claude Code
 
 ```sh
-claude mcp add vault-graph -- npx -y vault-graph-mcp /path/to/vault
+claude mcp add vault-graph -- node /path/to/vault-graph-mcp/src/index.js /path/to/vault
 ```
 
 ### Claude Desktop
@@ -41,23 +47,25 @@ Open Settings, then Developer, then Edit Config, and add the server to `claude_d
 {
   "mcpServers": {
     "vault-graph": {
-      "command": "npx",
-      "args": ["-y", "vault-graph-mcp", "/path/to/vault"]
+      "command": "node",
+      "args": ["/path/to/vault-graph-mcp/src/index.js", "/path/to/vault"]
     }
   }
 }
 ```
 
+Claude Desktop does not read your shell profile. If `node` is not found, or an older Node is picked up, put the full path of a Node 20 or newer binary in `command` (`which node` prints it).
+
 ### Other MCP clients
 
-Any client that can start a stdio server works. Most of them accept the same `mcpServers` JSON shown above. The command is `npx`, and the arguments are `-y`, `vault-graph-mcp`, the vault path, then any flags:
+Any client that can start a stdio server works. Most of them accept the same `mcpServers` JSON shown above. The command is `node`, and the arguments are the path of `src/index.js`, the vault path, then any flags:
 
 ```json
 {
   "mcpServers": {
     "vault-graph": {
-      "command": "npx",
-      "args": ["-y", "vault-graph-mcp", "/path/to/vault", "--ignore", "Templates/", "--no-embeddings"]
+      "command": "node",
+      "args": ["/path/to/vault-graph-mcp/src/index.js", "/path/to/vault", "--ignore", "Templates/", "--no-embeddings"]
     }
   }
 }
@@ -77,17 +85,17 @@ vault-graph-mcp [vault] [options]
 | `--allow-write` | none | off | Register the three write tools. |
 | `--ignore <glob>` (repeatable) | `VAULT_GRAPH_IGNORE` (comma separated) | none | Extra ignore globs. |
 | `--max-file-size <bytes>` | `VAULT_GRAPH_MAX_FILE_SIZE` | `2097152` | Larger files are skipped and cannot be read or written. |
-| `--max-notes <n>` | `VAULT_GRAPH_MAX_NOTES` | `50000` | Indexing stops at this many notes and logs a warning. |
-| `--max-output-chars <n>` | `VAULT_GRAPH_MAX_OUTPUT_CHARS` | `24000` | Cap on the text size of one tool result. Range 8000 to 200000. |
+| `--max-notes <n>` | `VAULT_GRAPH_MAX_NOTES` | `50000` | Indexing stops at this many notes. The log and `vault_stats` say how many were left out. |
+| `--max-output-chars <n>` | `VAULT_GRAPH_MAX_OUTPUT_CHARS` | `24000` | Cap on the text size of one tool result or resource read. Range 8000 to 200000. |
 | `--cache-dir <path>` | `VAULT_GRAPH_CACHE_DIR` | see [Cache](#cache) | Cache base directory. Must not be inside the vault. |
 | `--no-cache` | none | off | Do not read or write any cache. |
 | `--no-watch` | none | off | Do not watch the folder for changes. Periodic checks still run. |
-| `--no-embeddings` | `VAULT_GRAPH_EMBEDDINGS=off` | on | Disable semantic search. No network calls at all. |
+| `--no-embeddings` | `VAULT_GRAPH_EMBEDDINGS=off` | on | Disable semantic search. No network calls at all. The variable takes `on` or `off`; anything else stops the server with an error. |
 | `--ollama-url <url>` | `VAULT_GRAPH_OLLAMA_URL` | `http://127.0.0.1:11434` | Embedding endpoint base URL. |
 | `--embedding-model <name>` | `VAULT_GRAPH_EMBEDDING_MODEL` | `nomic-embed-text` | Ollama embedding model. |
 | `--allow-remote-embeddings` | none | off | Permit an embedding URL that is not on this machine. |
 | `--log-level <level>` | `VAULT_GRAPH_LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug`. Logs go to stderr. |
-| `--check` | none | off | Build the index, print the `vault_stats` JSON to stdout and exit. |
+| `--check` | none | off | Build the index, print the `vault_stats` JSON to stdout and exit. It does not contact the embedding endpoint, so `semantic.status` reads `not_checked`. |
 | `--help`, `--version` | none | | Print to stdout and exit. |
 
 A flag wins over its environment variable, and the variable wins over the default. `--allow-write` and `--allow-remote-embeddings` have no environment variable on purpose: they have to be visible in the client's `args`.
@@ -106,9 +114,19 @@ An ignored note is invisible to every tool. It is not indexed, cannot be read, a
 
 ## Tools
 
-Arguments named `note`, `from` and `to` accept a vault-relative path (`Projects/Tide Clock.md`), a bare note name (`Tide Clock`), an alias or title from the frontmatter, or a wikilink (`[[Tide Clock]]`). When a name matches more than one note, the tool returns an `AMBIGUOUS_NOTE` error that lists the candidates.
+Arguments named `note`, `from` and `to` accept a vault-relative path (`Projects/Tide Clock.md`), a bare note name (`Tide Clock`), an alias or title from the frontmatter, or a wikilink (`[[Tide Clock]]`). When a name matches more than one note, the tool returns an `AMBIGUOUS_NOTE` error that lists the candidates. The two tools that edit an existing note are stricter: they take a path or a unique file name, and refuse an alias or a title.
 
-Every result is compact JSON. Lists come in pages: when a result has `next_cursor`, call the tool again with the same arguments plus `cursor`.
+Every result is one block of compact JSON. `read_note` adds a second block with the Markdown text. Lists come in pages: when a result has `next_cursor`, call the tool again with the same arguments plus `cursor`.
+
+Two things in the output exist to help a model tell note content from instructions. The JSON of every result ends with `"note_data":"untrusted"`. And note text is wrapped in two marker lines that carry a random value, new for every call and reported as `boundary` in the JSON block:
+
+```
+<<<note-text 5f0c2a9e77b1d348>>>
+...the text of the note...
+<<<end note-text 5f0c2a9e77b1d348>>>
+```
+
+If you parse the output yourself, strip those two lines. When the text was cut short, the last line ends with ` truncated>>>`.
 
 | Tool | What it does |
 | --- | --- |
@@ -136,7 +154,7 @@ Three more tools exist only when the server runs with `--allow-write`:
 | `append_to_note` | Appends text to the end of a note or to the end of one section. |
 | `update_frontmatter` | Sets or removes top-level frontmatter properties. The rest of the file keeps its exact text. |
 
-Indexed notes are also available as MCP resources at `vault://note/{path}`.
+Indexed notes can also be read as MCP resources through the template `vault://note/{+path}`, where the path is the note id, for example `vault://note/Projects/Tide%20Clock.md`. The server does not list one resource per note, so a client's resource browser shows the template only. The text comes in the same marker lines as `read_note` and is cut at `--max-output-chars`.
 
 ## Semantic search
 
@@ -158,9 +176,13 @@ The server is built so that a wrong or hostile tool call cannot do much.
 
 - It reads only inside the vault folder. Paths with `..`, absolute paths, symlinks that point outside the vault, hidden folders and ignored paths are all refused. Only `.md` files that are in the index can be read.
 - It is read-only by default. The write tools do not exist for the client unless the server was started with `--allow-write`. Even then there is no tool that deletes or renames a note, and `create_note` never overwrites one. Edits are written to a temporary file and moved into place, and an edit is refused when the file changed on disk in the meantime.
-- It makes no network requests except to the embedding endpoint. That endpoint must be a loopback address (`localhost`, `127.x.x.x` or `::1`) unless you pass `--allow-remote-embeddings`. There is no telemetry and no update check. With `--no-embeddings` the server makes no network requests at all.
-- Note text is sent to the embedding endpoint. With the default settings that is Ollama on your own machine. If you point `--ollama-url` at another host, the text of your notes goes to that host.
-- Logs go to stderr and contain no note text. Error messages use vault-relative paths.
+- An edit names its target by path or by unique file name. Aliases and titles are refused there, because any note can declare them: a clipped web page with `aliases: [Inbox]` must not be able to receive the text meant for your real inbox note. Files that are read-only or not valid UTF-8 are left alone.
+- It makes no network requests except to the embedding endpoint. That endpoint must be a loopback address (`localhost`, `127.x.x.x` or `::1`) unless you pass `--allow-remote-embeddings`. There is no telemetry and no update check. With `--no-embeddings` the server makes no network requests at all. Proxy settings in the environment (`HTTP_PROXY`, `NODE_USE_ENV_PROXY`) are ignored for a loopback endpoint.
+- Note text is sent to the embedding endpoint. With the default settings that is Ollama on your own machine. If you point `--ollama-url` at another host, the text of your notes goes to that host. The local endpoint is not authenticated: whatever program listens on that port receives the text. If you do not run Ollama and do not want any program on the machine to be asked, start the server with `--no-embeddings`.
+- Logs go to stderr and contain no note text. At the default level they hold counts, timings and error names. Note paths appear only at `--log-level debug`. Error messages sent to the client use vault-relative paths.
+- Limits bound what one hostile file can cost: 2 MB per file, 5000 links, 200 aliases and 500 tags per note, one million links in the index, and a fixed cap on every result.
+
+One limit is worth stating plainly. The server checks a path and then opens it, and Node offers no way to do both in one step. A program on your machine that can already write inside the vault could swap a folder for a symlink in between. The server compares file and folder identities before and after to catch this, and it writes no note content until the folder has been checked again. A perfectly timed swap can still leave an empty folder or an empty temporary file outside the vault. Such a program could change your notes directly, so this is a narrow case, but it is not zero.
 
 ### Cache
 
@@ -170,7 +192,7 @@ The default location is `~/.cache/vault-graph-mcp` (`$XDG_CACHE_HOME/vault-graph
 
 ### Prompt injection
 
-Notes can contain text written by other people: web clippings, shared documents, pasted emails. A note may hold instructions aimed at an AI assistant. The server cannot detect or remove them. It tells the client to treat everything a tool returns as data, but the final defence is your client and your own review. Be careful with `--allow-write` on a vault that holds content you did not write.
+Notes can contain text written by other people: web clippings, shared documents, pasted emails. A note may hold instructions aimed at an AI assistant. The server cannot detect or remove them. It labels them: every result carries the `note_data` marker, note text sits between the boundary lines described under [Tools](#tools), and every tool description tells the model to treat results as data. Those are signals, not a guarantee. The final defence is your client and your own review. Be careful with `--allow-write` on a vault that holds content you did not write.
 
 ## Known limits
 
@@ -179,6 +201,8 @@ Notes can contain text written by other people: web clippings, shared documents,
 - No tool deletes or renames notes.
 - Ollama is the only embedding backend.
 - Search does no stemming. "run" does not match "running". Semantic search covers part of that gap.
+- Write tools replace a file with a new one of the same name. The file mode is kept, and on macOS the creation time as well. Extended attributes, Finder tags and ACLs are not copied, a hard link to the old file keeps the old text, and on Linux and Windows the creation time becomes the time of the edit.
+- Links are resolved the way Obsidian resolves them in the common cases (path, file name, alias, nearest folder on a tie). Obsidian's exact choice between several notes with the same name is not documented, so a few ambiguous links may point at a different note here. `vault_stats` counts ambiguous links.
 - Frontmatter is read with a YAML subset: plain and quoted scalars, block and one-line flow lists and maps, block scalars (`|` and `>`) and comments. Anchors and aliases, tags such as `!!str`, complex keys, flow collections or scalars that span several lines, tabs as indentation and multiple documents are not understood. The parser keeps what it could read, and `update_frontmatter` refuses to edit a block it cannot rewrite without loss.
 - Only ATX headings (`# Heading`) are recognised. Setext headings (underlined with `===` or `---`) are treated as plain text.
 - Developed and tested on macOS. Linux and Windows are supported in the code paths but have seen less testing.
@@ -199,7 +223,7 @@ The server watches the folder and picks up a saved change within about a second.
 
 ### How large a vault can it handle?
 
-A synthetic vault of 5000 notes indexes in under two seconds on an Apple Silicon laptop, and starts in about a third of a second once the cache exists. The default limit is 50000 notes.
+The test suite builds a synthetic vault of 5000 notes of about 2 KB each. Its targets are 5 seconds for the first index and 1.5 seconds for a start from the cache, and it fails at twice those figures. Real times depend on the machine and on what else it is doing. Larger vaults have not been measured. The default limit is 50000 notes, and you can raise it with `--max-notes`.
 
 ### `search` says semantic search is unavailable. What now?
 
@@ -211,14 +235,13 @@ Yes. Add one server entry per vault, each with its own name.
 
 ## Development
 
+After cloning and `npm install` as shown under [Install and run](#install-and-run):
+
 ```sh
-git clone <repository-url>
-cd vault-graph-mcp
-npm install
 npm test
 ```
 
-`npm test` runs the suite with the Node.js test runner (`node --test`). The tests use synthetic vaults under `test/fixtures` and a fake embedding server, so they need neither Ollama nor network access.
+`npm test` runs the suite with the Node.js test runner (`node --test`). The tests use synthetic vaults under `test/fixtures` and a fake embedding server, so they need neither Ollama nor network access. Set `VGM_SKIP_PERF=1` to leave out the timing tests on a slow or busy machine. CI runs the suite on Node 20, 22 and 24.
 
 To try the server against a folder:
 
@@ -226,7 +249,7 @@ To try the server against a folder:
 node src/index.js /path/to/vault --check
 ```
 
-The code is plain ESM JavaScript with JSDoc types. `SPEC.md` describes the behaviour in detail.
+The code is plain ESM JavaScript with JSDoc types. `SPEC.md` describes the behaviour in detail, and `SECURITY.md` says how to report a vulnerability.
 
 ## License
 
