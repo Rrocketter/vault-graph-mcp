@@ -58,13 +58,13 @@ The process is single threaded. All derived state lives in memory. Disk caches o
 package.json  LICENSE  README.md  SPEC.md  .gitignore
 src/
   index.js              CLI entry (shebang, executable). main(), signals, exit codes.
-  server.js             createContext, createServer, closeContext.
+  server.js             createContext, startContext, createServer, closeContext.
   config.js             CLI and env parsing, defaults, validation, help text.
   errors.js             VaultError and error codes.
   log.js                stderr logger.
   util/
     glob.js             glob to RegExp, ignore matcher.
-    cursor.js           opaque cursors, pagination with a size budget.
+    cursor.js           opaque cursors, pagination and list trimming with a size budget.
     fsx.js              atomicWrite, mapLimit, sha256Hex.
   vault/
     paths.js            path normalisation and vault confinement.
@@ -95,7 +95,7 @@ src/
 test/
   helpers.js            temp vault copy, fake Ollama, in-memory client. No side effects on import.
   *.test.js
-  fixtures/vault/**     synthetic vault (section 17.2). Markdown and one tiny PNG only.
+  fixtures/vault/**     synthetic vault (section 17.2). Markdown, one tiny PNG, one JSON settings stub. No JavaScript files.
 ```
 
 ## 4. Configuration and CLI
@@ -111,7 +111,7 @@ vault-graph-mcp [vault] [options]
 | `--ignore <glob>` (repeatable) | `VAULT_GRAPH_IGNORE` (comma separated) | none | Extra ignore globs (section 8.1). |
 | `--max-file-size <bytes>` | `VAULT_GRAPH_MAX_FILE_SIZE` | `2097152` | Larger files are skipped and cannot be read or written. |
 | `--max-notes <n>` | `VAULT_GRAPH_MAX_NOTES` | `50000` | Indexing stops at this many notes and logs a warning. |
-| `--max-output-chars <n>` | `VAULT_GRAPH_MAX_OUTPUT_CHARS` | `24000` | Cap on the text size of one tool result. Range 2000 to 200000. |
+| `--max-output-chars <n>` | `VAULT_GRAPH_MAX_OUTPUT_CHARS` | `24000` | Cap on the text size of one tool result. Range 8000 to 200000. |
 | `--cache-dir <path>` | `VAULT_GRAPH_CACHE_DIR` | see 14 | Cache base directory. Must not be inside the vault. |
 | `--no-cache` | none | off | Do not read or write any cache. |
 | `--no-watch` | none | off | Do not use `fs.watch`. Stat sweeps still run. |
@@ -175,7 +175,7 @@ A note id is the vault-relative POSIX path including the `.md` extension, in on-
  */
 ```
 
-Note text is not kept in memory. Tools that need text (read, snippets, backlink context, phrase checks, embedding) read the file on demand through `VaultIndex.readText`.
+Note text is not kept in memory. Tools that need text (read, snippets, backlink context, phrase checks, embedding) read the file on demand through `VaultIndex.readText`. `readText` serves only ids that are present in `index.notes`. Any other id is `NOTE_NOT_FOUND`, even when a file exists at that path. The note resource uses the same function. No tool can read a non-Markdown file, an ignored file or an unindexed file.
 
 ### 5.1 Tags
 
@@ -295,7 +295,7 @@ The first step that yields candidates decides. One candidate is the answer. Seve
 
 ### 8.1 Scan and ignore rules
 
-Walk the vault with `readdir({ withFileTypes: true })`. Do not follow symlinks: a symlinked file or directory is skipped and counted. Maximum directory depth is 64.
+Walk the vault with `readdir({ withFileTypes: true })`, visiting the entries of each directory in ascending name order (code point), files before subdirectories. This makes the `maxNotes` cut deterministic. Do not follow symlinks: a symlinked file or directory is skipped and counted. Maximum directory depth is 64.
 
 Always ignored:
 
@@ -328,7 +328,7 @@ Three triggers call the same code:
 - Sweep: `index.sweep()` scans and stats the whole vault and refreshes every path whose `size` or `mtimeMs` differs, plus removed and new files. `index.ensureFresh()` runs a sweep when the last one is older than 10 seconds without an active watcher, or 300 seconds with one. Every tool handler awaits `ensureFresh()` after `ready`. This is the fallback for missing or dropped watch events.
 - Write tools call `index.refresh([id])` and await it before returning.
 
-`refresh(paths)` for each path: missing means remove that note and every note under that prefix. A directory means rescan that subtree. A Markdown file means re-stat, and re-read when `size` or `mtimeMs` changed. When the new content hash equals the old one, only `mtimeMs` is updated and the note is not reported as modified.
+`refresh(paths)` for each path: missing means remove that note, every note under that prefix, and matching attachment entries. A directory means rescan that subtree. A Markdown file means re-stat, and re-read when `size` or `mtimeMs` changed. Any other regular file is added to the attachment set. A sweep replaces the attachment set with the one from the new scan. A change to the attachment set alone still runs the apply phase, because it can flip links between `attachment` and `unresolved`. When the new content hash equals the old one, only `mtimeMs` is updated and the note is not reported as modified.
 
 ### 8.4 Apply phase
 
@@ -395,7 +395,7 @@ The per-note documents are the source of truth. The inverted index (term to post
 
 Backend: `POST <ollama-url>/api/embed` with `{ model, input: string[], truncate: true }`. Each input is the document or query prefix plus the text. Options: `redirect: 'error'`, `AbortSignal.timeout`, no cookies or auth headers. Every returned vector is normalised to unit length. Cosine similarity is then a dot product.
 
-URL policy, checked at startup: protocol `http:` or `https:`, no username or password, and the hostname must be `localhost`, `::1`, or an IPv4 literal in `127.0.0.0/8`. Any other host is a configuration error (exit 2) unless `--allow-remote-embeddings` is set. Hostnames are not resolved through DNS for this check.
+URL policy, checked at startup on `new URL(value)`: protocol `http:` or `https:`, no username or password, and `url.hostname` must be exactly `localhost`, exactly `[::1]` (Node keeps the brackets), or match `^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$`. Node's URL parser already rewrites short, decimal and hex IPv4 forms to dotted form, so `http://2130706433` is seen as `127.0.0.1` and a name such as `127.0.0.1.example.com` does not match. Any other host, including `0.0.0.0` and `localhost.`, is a configuration error (exit 2) unless `--allow-remote-embeddings` is set. Hostnames are not resolved through DNS for this check.
 
 Vector store: `Map<chunkHash, Float32Array>` for the configured model, loaded from the cache at startup.
 
@@ -422,7 +422,7 @@ Query embedding: one request with a 5 second timeout. Failure returns `null` and
 1. Parse the query. Double-quoted spans are phrases. `tokens` = tokenizer output over the whole query with quotes removed.
 2. Build the filter from `folder` and `tags`. `folder` matches a note whose folder key equals the given folder key or starts with it plus `/`. Every listed tag must be present on the note, where a tag also matches its nested tags.
 3. Keyword list: top 100 by BM25 among notes that pass the filter. With phrases: first require all phrase tokens through postings, then read the top 200 of those and keep notes whose text contains every phrase (lower case, NFC, runs of whitespace collapsed to one space).
-4. Semantic list, unless `mode` is `bm25` or embeddings are not usable: embed the query, score every embedded chunk of every note that passes the filter (and the phrase check when phrases exist), keep the best chunk per note, take the top 100.
+4. Semantic list, unless `mode` is `bm25` or embeddings are not usable: embed the query, score every embedded chunk of every note that passes the filter (and the phrase check when phrases exist), keep the best chunk per note, take the top 100. With `mode: 'semantic'`, step 3 is skipped and quoted phrases are treated as plain text.
 5. Fuse with reciprocal rank fusion: `score(d) = sum over lists of 1 / (60 + rank)`, rank starting at 1, both weights 1. Divide by the maximum possible value (`number of lists used / 61`) so that 1.0 means first in every list used. Sort by score descending, then id ascending. Round to 4 decimals.
 6. `mode` in the result is `hybrid` when both lists were used, `bm25` when only keywords were used, `semantic` when the caller asked for `semantic`.
 7. With `mode: 'auto'` and no usable embeddings, return keyword results, set `semantic.status` accordingly, and add `notice: "Semantic search is unavailable (<reason>). Results are keyword-only."`. With `mode: 'semantic'` and no usable embeddings, fail with `EMBEDDINGS_UNAVAILABLE`.
@@ -456,9 +456,19 @@ Query embedding: one request with a 5 second timeout. Failure returns `null` and
 
 A cursor is base64url of the JSON `{ "v": 1, "t": tool, "q": argsHash, "o": offset, "g": generation }`. `argsHash` is the first 8 hex characters of sha256 over the canonical JSON of the arguments without `cursor` and `limit`. A cursor that does not decode, or whose `t` or `q` does not match the call, fails with `INVALID_CURSOR`. A cursor from an older generation is still honoured by offset, and the result carries `"index_changed": true`.
 
-`paginate` adds items from `offset` until `limit` items are taken or the serialised size would pass the budget (`maxOutputChars` minus 500 for the envelope). It always returns at least one item when one exists. `next_cursor` is present exactly when more items remain. `total` is the full count before pagination.
+Size budget. Every handler builds its result in this order, so that the total always fits `maxOutputChars`:
 
-The handler wrapper checks the final text length. A result over `maxOutputChars` that slipped past the budget is an `INTERNAL` error, not a silent truncation.
+1. Build the envelope: every field except the paginated `items` array (or, for `read_note`, the text block).
+2. Cut each non-paginated list in the envelope with `fitList` so the envelope stays under half of `maxOutputChars`. Lists are cut from the end. When anything was cut, the result carries `truncated: true`. This applies to `outlinks.unresolved`, `tag_notes.similar_tags`, `shortest_path.path` and `steps`, `vault_stats` top lists, and the `candidates`, `suggestions` and `headings` lists in errors.
+3. Give `paginate` the budget `maxOutputChars - envelope size - 300` (300 covers `next_cursor` and JSON punctuation).
+
+`paginate` adds items from `offset` until `limit` items are taken or the serialised size would pass the budget. It always returns at least one item when one exists. `next_cursor` is present exactly when more items remain. `total` is the full count before pagination.
+
+Tools without a cursor (`hubs`, `related`, `subgraph`) apply `fitList` to their main list with the same budget and set `truncated: true` when items were dropped.
+
+String caps inside items: `title` 200 characters, unresolved `target` 200, `snippet` 240, context lines 200, at most 20 `tags` per item, outline entries 80.
+
+The handler wrapper checks the final text length as a last guard. A result over `maxOutputChars` at that point is a bug: the wrapper returns an `INTERNAL` error and logs the tool name and size.
 
 ### 11.3 Shared arguments
 
@@ -534,10 +544,10 @@ Output: `{ note: Ref, method, semantic: SemanticStatus, items: [{ id, title?, sc
 ### 11.6 Note tools
 
 **read_note**: read a note or one section.
-Input: `note`, `heading` (string, up to 300 chars, optional, leading `#` characters allowed), `max_chars` (integer 500 to 200000, default 20000, effective value capped at `maxOutputChars - 2000`), `cursor`, `include_frontmatter` (boolean, default true).
+Input: `note`, `heading` (string, up to 300 chars, optional, leading `#` characters allowed), `max_chars` (integer 500 to 200000, default 20000), `cursor`, `include_frontmatter` (boolean, default true).
 Output block 1 (JSON): `{ id, title?, tags?, frontmatter?, outline?: ["## Heading", ...], section?: "Heading", modified, total_chars, offset, returned_chars, next_cursor? }`.
 Output block 2: the Markdown text.
-Rules: the text is the body without the frontmatter block, or the section when `heading` is given. A heading matches by trimmed, case-insensitive text. The first match wins. No match fails with `HEADING_NOT_FOUND` and `headings` (up to 30). Text is cut at the last line break before the limit when one exists. `frontmatter` and `outline` (up to 50 entries) appear on the first page only. A serialised `frontmatter` over 4000 characters is replaced by `frontmatter_truncated: true`.
+Rules: the text is the body without the frontmatter block, or the section when `heading` is given. A heading matches by trimmed, case-insensitive text. The first match wins. No match fails with `HEADING_NOT_FOUND` and `headings` (up to 30). `frontmatter` and `outline` (up to 30 entries) appear on the first page only. A serialised `frontmatter` over 3000 characters is replaced by `frontmatter_truncated: true`. The meta block is built first. The text budget is then `min(max_chars, maxOutputChars - meta size - 300)`. When that leaves less than 1000 characters, drop `outline`, then `frontmatter` (setting `frontmatter_truncated: true`), and recompute. Text is cut at the last line break before the budget when one exists. `offset` and `total_chars` count characters of the body or section text.
 
 **list_notes**: list notes with filters.
 Input: `folder`, `recursive` (boolean, default true), `tag`, `name_contains` (string, up to 200 chars), `modified_after`, `modified_before` (ISO 8601 date or date-time strings), `sort` (`path`, `name`, `modified`, `size`. Default `path`), `order` (`asc`, `desc`. Default `asc` for `path` and `name`, `desc` otherwise), `limit` (50, max 200), `cursor`.
@@ -604,8 +614,9 @@ Rules (`editFrontmatter`), all on raw lines so that untouched keys keep their by
 2. Locate the line span of each top-level key: the key line plus the following lines that are indented, or that are blank or comment lines followed by an indented line, or that start with `- ` at column 0 when the key line has no inline value.
 3. `set` on an existing key replaces its span. A new key is appended before the closing `---`. `remove` deletes the span. Removing a missing key is not an error.
 4. Serialisation: strings are written plain when they are safe (no leading or trailing space, no `: `, ` #`, leading indicator character, and not readable as null, boolean or number), otherwise double quoted. Lists are written as block sequences, one `  - item` per line. `null` is written as an empty value.
-5. Refuse with `FRONTMATTER_UNSUPPORTED` when the block has `editable: false`, when a top-level line fits none of the span rules, or when a targeted key occurs twice.
-6. Verify before writing: parse the edited text and require that each `set` key now has the requested value, each removed key is gone, and every other key has a value deeply equal to its old value. A failed check is an `INTERNAL` error and nothing is written.
+5. Top-level blank lines and comment lines that belong to no span are allowed. They are kept in place and never moved.
+6. Refuse with `FRONTMATTER_UNSUPPORTED` when the block has `editable: false`, when a top-level line is neither a key line, a span line, a blank line nor a comment line, or when a targeted key occurs twice.
+7. Verify before writing: parse the edited text and require that each `set` key now has the requested value, each removed key is gone, and every other key has a value deeply equal to its old value. A failed check is an `INTERNAL` error and nothing is written.
 
 ## 13. Security model
 
@@ -613,7 +624,8 @@ Threats considered: a model that sends hostile or mistaken arguments, a vault th
 
 | Control | Rule |
 | --- | --- |
-| Confinement | The vault root is resolved with `realpath` once. Every file access goes through `resolveInVault` or `resolveForCreate`: normalise, reject `..`, join under the root, `realpath`, require the result to be the root or below it (`root + path.sep` prefix), require a regular file. A failure is `PATH_OUTSIDE_VAULT` or `INVALID_PATH`. |
+| Confinement | The vault root is resolved with `realpath` once. Every file access goes through `resolveInVault` or `resolveForCreate`: normalise, reject `..`, require a `.md` extension, join under the root, `realpath`, require the result to be the root or below it (`root + path.sep` prefix), require a regular file. A failure is `PATH_OUTSIDE_VAULT` or `INVALID_PATH`. |
+| Read surface | Reads are limited to indexed notes: `readText` and the note resource refuse any id that is not in `index.notes`. |
 | Symlinks | The scanner never follows symlinks, so linked content is not indexed. Explicit reads resolve through `realpath` and reject anything that lands outside the vault. Write targets must not be symlinks (`lstat`). Reads open with `O_NOFOLLOW` where the platform has it. |
 | Hidden and ignored paths | Dot segments and ignore globs apply to the scanner, the watcher, reads and writes alike (`IGNORED_PATH`). `.obsidian` settings are never read. |
 | Size limits | `maxFileSize` for reads and writes, `maxNotes` for the index, directory depth 64, line length 20000 for extraction, `maxOutputChars` for every tool result, bounded `limit`, `depth`, `max_nodes` and string lengths in every schema. |
@@ -718,19 +730,22 @@ export function encodeCursor({ t, q, o, g })    // -> string
 export function decodeCursor(cursor, { t, q })  // -> { o: number, g: number|null }. undefined cursor -> { o: 0, g: null }. Throws INVALID_CURSOR
 export function paginate(items, { offset, limit, budget, measure })
 // -> { page: T[], nextOffset: number|null }. measure defaults to item => JSON.stringify(item).length + 1
+export function fitList(items, budget, measure)  // -> { list: T[], truncated: boolean }. Keeps the longest prefix that fits
 
 // ---- src/util/fsx.js
 export function sha256Hex(data, length = 64)    // data: string | Uint8Array
 export async function mapLimit(items, limit, fn)   // -> Promise<R[]>, input order kept
-export async function atomicWrite(absPath, data, { mode, exclusive = false } = {})
-// exclusive: create-only (section 12). Throws VaultError ALREADY_EXISTS or IO_ERROR
+export async function atomicWrite(absPath, data, { mode, exclusive = false, beforeCommit } = {})
+// exclusive: create-only (section 12). beforeCommit: async () => void, runs after the temp file is written and synced and
+// before rename or link; when it throws, the temp file is removed and the error is rethrown (used for the conflict check).
+// Throws VaultError ALREADY_EXISTS or IO_ERROR
 
 // ---- src/vault/paths.js
 export function toPosix(p)
 export function noteKey(s)
 export function normalizeRel(input)             // -> vault-relative POSIX path. Throws INVALID_PATH
 export function isInside(rootReal, absReal)     // -> boolean
-export async function resolveInVault(config, rel, ignore)        // -> Promise<string> real absolute path of an existing regular file
+export async function resolveInVault(config, rel, ignore)        // -> Promise<string> real absolute path of an existing regular .md file
 export async function resolveForCreate(config, rel, ignore)      // -> Promise<{ rel: string, abs: string }>. Creates parent folders
 
 // ---- src/vault/frontmatter.js
@@ -789,7 +804,7 @@ export class VaultIndex extends EventEmitter {  // emits 'change' with a ChangeS
   sweep()                                       // -> Promise<ChangeSet>
   ensureFresh()                                 // -> Promise<void>
   get(ref)                                      // -> NoteRecord. Throws like resolveRef
-  readText(id)                                  // -> Promise<string>. Safe read, BOM stripped. Throws NOTE_NOT_FOUND, FILE_TOO_LARGE, PATH_OUTSIDE_VAULT
+  readText(id)                                  // -> Promise<string>. Only ids in `notes`. Safe read, BOM stripped. Throws NOTE_NOT_FOUND, FILE_TOO_LARGE, PATH_OUTSIDE_VAULT
   stats()                                       // -> the "vault", "links", "tags", "frontmatter_keys", "index" parts of vault_stats
   close()                                       // -> Promise<void>. Stops the watcher, flushes the cache
 }
@@ -909,7 +924,7 @@ export async function main(argv = process.argv.slice(2), env = process.env)   //
 
 ## 17. Test plan
 
-Runner: `node:test` and `node:assert/strict`, started with `npm test` (`node --test`). No test may touch the network except a fake HTTP server on `127.0.0.1` with an ephemeral port. No test may read anything outside the repository and the OS temp directory. Tests that change files copy the fixture vault to a temp directory first (`fs.cp`), and remove only that temp copy afterwards.
+Runner: `node:test` and `node:assert/strict`, started with `npm test` (`node --test`). No test may touch the network except a fake HTTP server on `127.0.0.1` with an ephemeral port. No test may read or write anything outside the repository and the OS temp directory. A developer machine may have a real Ollama on the default port and a real cache directory, so isolation is explicit: `makeConfig` defaults to embeddings disabled and `cacheDir: null`; a test that needs embeddings passes the fake server URL; a test that needs a cache passes a temp directory; every spawned CLI process gets `--no-embeddings` (or the fake URL) and `--no-cache` (or a temp `--cache-dir`), plus `HOME` and `XDG_CACHE_HOME` pointed at a temp directory. Tests that change files copy the fixture vault to a temp directory first (`fs.cp`), and remove only that temp copy afterwards.
 
 ### 17.1 Test files
 
@@ -946,7 +961,7 @@ Runner: `node:test` and `node:assert/strict`, started with `npm test` (`node --t
 | MO | `People/Mira Okafor.md` | `aliases: [Mira, "M. Okafor"]`, `tags: [person]`, `role: astronomer` | `[[Aurora Survey]]`, `[[Jonas Weller]]` |
 | JW | `People/Jonas Weller.md` | `tags: [person]`, `role: engineer` | `[[Mira Okafor]]`, `[[tide clock]]` |
 | SA | `Concepts/Spectral Analysis.md` | `tags: [concept, astronomy]`; has a `## Method` heading | `[[Signal Noise]]`, `[[Calibration]]`, `[[Missing Page]]` |
-| CA | `Concepts/Calibration.md` | `tags: [concept]`; body contains the word `heliostat`, which appears in no other note | `[[Signal Noise]]` |
+| CA | `Concepts/Calibration.md` | `tags: [concept]`; body contains the word `heliostat`, which appears in no other note, and the word `calibration` at least 3 times | `[[Signal Noise]]` |
 | SN | `Concepts/Signal Noise.md` | `tags: [concept]` | none |
 | D1 | `Daily/2031-03-01.md` | inline `#log`, `#project/aurora` | `[[Aurora Survey]]`, `[[Mira]]` |
 | D2 | `Daily/2031-03-02.md` | inline `#log` | `[[2031-03-01]]`, `[[Tide Clock]]`, `[[Unwritten Idea]]` |
@@ -990,7 +1005,7 @@ Expected facts:
 - `neighbors(H, depth 1, both)`: 6 notes (AS, TC, MO, GL, NJ, TM).
 - Tags: `project` with nested gives AS, TC, D1; without nested gives AS, TC. `log`: D1, D2. `concept`: SA, CA, SN. `person`: MO, JW. `reference`: GL, NJ.
 - Frontmatter: `status eq active` gives AS, TC. `status exists` gives AS, TC, TCA. `priority gte 2` gives AS.
-- Search: `heliostat` returns CA first. `calibration` returns CA first (title weight).
+- Search: `heliostat` returns CA first. `calibration` returns CA first (title weight). The fixture author keeps this true: outside CA, the word `calibration` appears only inside the link targets listed above, never in other body text, headings or titles.
 - `related(CA)` in graph-only mode: the top two are SA and SN in either order.
 - With `--ignore 'Templates/**'`: 16 notes, 30 edges, H has in-degree 1.
 
