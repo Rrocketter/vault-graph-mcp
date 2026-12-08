@@ -16,7 +16,7 @@ There are two runtime dependencies (`@modelcontextprotocol/sdk` and `zod`) and n
 The package is not on the npm registry yet, so install it from a clone of this repository:
 
 ```sh
-git clone <url of this repository>
+git clone https://github.com/Rrocketter/vault-graph-mcp.git
 cd vault-graph-mcp
 npm install
 ```
