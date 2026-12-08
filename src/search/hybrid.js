@@ -6,7 +6,7 @@
 import { VaultError } from '../errors.js';
 import { adamicAdar } from '../graph/algorithms.js';
 import { mapLimit } from '../util/fsx.js';
-import { tokenize } from './tokenize.js';
+import { tokenize, foldText } from './tokenize.js';
 
 /** @typedef {import('./embeddings.js').SemanticStatus} SemanticStatus */
 
@@ -28,7 +28,8 @@ function collapse(s) {
 
 /** @param {string} s */
 function phraseForm(s) {
-  return collapse(String(s).normalize('NFC').toLowerCase());
+  // Folded like the tokens, so that "cafe menu" finds "café menu" as the keyword search does.
+  return collapse(foldText(String(s)));
 }
 
 /**
@@ -164,7 +165,7 @@ export function makeSnippet(text, terms, { max = 240, start = 0 } = {}) {
   const first = collapse(source.slice(bestStart, Math.min(lineEnd, bestStart + SNIPPET_LINE_CAP)));
   if (first.length > max) {
     // Keep the first matching term in view.
-    const lower = first.toLowerCase();
+    const lower = foldText(first);
     let focus = -1;
     for (const term of wanted) {
       const at = lower.indexOf(term);

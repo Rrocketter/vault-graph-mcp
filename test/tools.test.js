@@ -1263,7 +1263,14 @@ describe('note tools on the fixture vault', () => {
         assert.deepEqual(await ids({ modified_after: '2031-03-01T08:00:00Z', modified_before: '2031-03-01T09:00:00Z' }), [ID.GL]);
         assert.equal((await ids({ modified_before: '2031-02-01' })).length, 15);
         assert.deepEqual(await ids({ modified_after: '2032-01-01' }), []);
-        for (const args of [{ modified_after: 'yesterday' }, { modified_before: '2031-13-45' }, { modified_after: 'not a date' }]) {
+        // A date without a time covers the whole day, in the time zone of the server.
+        const noon = new Date(2031, 8, 9, 12, 0, 0);
+        await fs.utimes(path.join(vault.root, ID.OR), noon, noon);
+        await copy.ctx.index.refresh([ID.OR]);
+        assert.deepEqual(await ids({ modified_after: '2031-09-09', modified_before: '2031-09-09' }), [ID.OR]);
+        assert.deepEqual(await ids({ modified_before: '2031-09-08', modified_after: '2031-09-01' }), []);
+        assert.deepEqual(await ids({ modified_after: '2031-09-10' }), []);
+        for (const args of [{ modified_after: 'yesterday' }, { modified_before: '2031-13-45' }, { modified_after: 'not a date' }, { modified_after: '2031-02-30' }, { modified_before: '2031-04-31T10:00:00Z' }]) {
           assert.equal((await callError(copy.client, 'list_notes', args)).code, 'INVALID_ARGUMENT', JSON.stringify(args));
         }
         const read = await callRaw(copy.client, 'read_note', { note: ID.CA });

@@ -54,7 +54,9 @@ const HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.*)$/;
 const WIKILINK_RE = /(!?)\[\[([^[\]\n]+)\]\]/g;
 const MDLINK_RE = /(!?)\[([^[\]\n]*)\]\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)/g;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-const TAG_RE = /(?<![\p{L}\p{N}\p{M}_/#&])#([\p{L}\p{N}\p{M}_/-]+)/gu;
+// Not a tag: "#" after a word character, "/", "#" or "&" (URLs, entities), after a backslash
+// (escaped), or after '"', "=" or ":" (HTML attributes and CSS colours).
+const TAG_RE = /(?<![\p{L}\p{N}\p{M}_/#&\\"=:])#([\p{L}\p{N}\p{M}_/-]+)/gu;
 const TAG_VALID_RE = /^[\p{L}\p{N}\p{M}_/-]+$/u;
 const ALL_DIGITS_RE = /^\p{N}+$/u;
 

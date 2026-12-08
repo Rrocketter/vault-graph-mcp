@@ -701,3 +701,10 @@ describe('parseNote: per-note limits', () => {
     assert.equal(tagged.tags.length, MAX_TAGS);
   });
 });
+
+describe('parseNote: text that looks like a tag', () => {
+  it('does not take an escaped hash, an HTML anchor or a CSS colour for a tag', () => {
+    const text = 'a \\#notatag b <a href="#anchor">x</a> <span style="color:#ff0000">y</span> #real (#paren)\n';
+    assert.deepEqual(parseNote(text, 'N.md').tags, ['paren', 'real']);
+  });
+});

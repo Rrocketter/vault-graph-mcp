@@ -684,3 +684,27 @@ describe('relatedNotes', () => {
     }
   });
 });
+
+describe('phrases and snippets fold accents like the keyword search', () => {
+  it('finds an accented phrase with an unaccented query and the other way round', async () => {
+    const vault = await makeVault({ 'Menu.md': 'The café menu changes every week.\n', 'Plain.md': 'A cafe menu on the wall.\n', 'Other.md': 'menu of the cafe\n' });
+    const ctx = await openContext(vault.root);
+    const client = await connectClient(ctx);
+    try {
+      const ids = async (/** @type {string} */ query) => (await callJson(client, 'search', { query })).items.map((/** @type {any} */ i) => i.id).sort(byCodePoint);
+      assert.deepEqual(await ids('"cafe menu"'), ['Menu.md', 'Plain.md']);
+      assert.deepEqual(await ids('"café menu"'), ['Menu.md', 'Plain.md']);
+      assert.deepEqual(await ids('cafe menu'), ['Menu.md', 'Other.md', 'Plain.md']);
+    } finally {
+      await client.close();
+      await closeCtx(ctx);
+      await vault.cleanup();
+    }
+  });
+
+  it('keeps an accented match in view in a long line', () => {
+    const line = `${'filler word '.repeat(60)}and at last the résumé appears here`;
+    const snippet = makeSnippet(line, ['resume'], { max: 120 });
+    assert.ok(snippet.text.includes('résumé'), snippet.text);
+  });
+});

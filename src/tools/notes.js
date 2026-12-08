@@ -29,17 +29,31 @@ import {
 
 const RESOURCE_MAX_CHARS = 200000;
 const FRONTMATTER_MAX_CHARS = 3000;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 
 /**
+ * A date without a time means that whole day in the time zone of the server,
+ * like a date-time without an offset. As an upper bound it is the end of the day.
+ *
  * @param {string|undefined} value
  * @param {string} name
+ * @param {boolean} [upper] the value is an upper bound
  * @returns {number|null} epoch milliseconds
  */
-function parseDate(value, name) {
+function parseDate(value, name, upper = false) {
   if (value === undefined) return null;
   const text = value.trim();
-  const ms = DATE_RE.test(text) ? Date.parse(text.replace(' ', 'T')) : NaN;
+  const m = DATE_RE.exec(text);
+  let ms = NaN;
+  if (m) {
+    const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    // "2031-02-30" is not a date. Date.parse would move it into March.
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day) {
+      if (text.length === 10) ms = upper ? new Date(year, month - 1, day + 1).getTime() - 1 : new Date(year, month - 1, day).getTime();
+      else ms = Date.parse(text.replace(' ', 'T'));
+    }
+  }
   if (!Number.isFinite(ms)) {
     throw new VaultError('INVALID_ARGUMENT', `${name} must be an ISO 8601 date or date-time, for example 2031-03-02 or 2031-03-02T10:00:00Z.`);
   }
@@ -213,8 +227,16 @@ export function registerNoteTools(server, ctx) {
         recursive: z.boolean().default(true).describe('Include notes in subfolders.'),
         tag: z.string().min(1).max(200).optional().describe('Only notes with this tag or one nested under it.'),
         name_contains: z.string().max(200).optional().describe('Only notes whose file name or title contains this text. Case-insensitive.'),
-        modified_after: z.string().max(40).optional().describe('ISO 8601 date or date-time. Only notes modified at or after it.'),
-        modified_before: z.string().max(40).optional().describe('ISO 8601 date or date-time. Only notes modified at or before it.'),
+        modified_after: z
+          .string()
+          .max(40)
+          .optional()
+          .describe('ISO 8601 date or date-time. Only notes modified at or after it. A date without a time starts at the beginning of that day, server local time.'),
+        modified_before: z
+          .string()
+          .max(40)
+          .optional()
+          .describe('ISO 8601 date or date-time. Only notes modified at or before it. A date without a time includes that whole day, server local time.'),
         sort: z.enum(['path', 'name', 'modified', 'size']).default('path').describe('Sort key.'),
         order: z.enum(['asc', 'desc']).optional().describe('Sort order. Default "asc" for path and name, "desc" for modified and size.'),
         limit: shape.limit(50, 200),
@@ -225,7 +247,7 @@ export function registerNoteTools(server, ctx) {
     handler(ctx, 'list_notes', async (args) => {
       const inFolder = folderMatcher(args.folder, args.recursive);
       const after = parseDate(args.modified_after, 'modified_after');
-      const before = parseDate(args.modified_before, 'modified_before');
+      const before = parseDate(args.modified_before, 'modified_before', true);
       /** @type {string|null} */
       let tag = null;
       if (args.tag !== undefined) {
