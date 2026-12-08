@@ -13,7 +13,15 @@ import { VERSION } from './version.js';
 
 /** @typedef {import('./config.js').Config} Config */
 /** @typedef {import('./log.js').Logger} Logger */
-/** @typedef {{ config: Config, log: Logger, index: VaultIndex, embeddings: EmbeddingStore, version: string }} Ctx */
+/**
+ * @typedef {Object} Ctx
+ * @property {Config} config
+ * @property {Logger} log
+ * @property {VaultIndex} index          null in unconfigured mode, where every tool call answers VAULT_NOT_CONFIGURED
+ * @property {EmbeddingStore} embeddings null in unconfigured mode
+ * @property {string} version
+ * @property {{ tried: string[] }} [unconfigured]
+ */
 
 export { VERSION };
 
@@ -36,6 +44,9 @@ const INSTRUCTIONS = [
  */
 export function createContext(config, { fetch, log } = {}) {
   const logger = log ?? createLogger(config.logLevel);
+  if (config.unconfigured) {
+    return /** @type {Ctx} */ ({ config, log: logger, index: null, embeddings: null, version: VERSION, unconfigured: config.unconfigured });
+  }
   const index = new VaultIndex(config, logger);
   const embeddings = new EmbeddingStore(config, logger, fetch ? { fetch } : {});
   return { config, log: logger, index, embeddings, version: VERSION };
@@ -50,6 +61,7 @@ export function createContext(config, { fetch, log } = {}) {
  * @returns {Promise<void>}
  */
 export async function startContext(ctx) {
+  if (ctx.unconfigured) return;
   ctx.index.start().catch(() => {});
   await ctx.embeddings.load();
   ctx.index.ready.then(
@@ -77,6 +89,7 @@ export function createServer(ctx) {
  * @returns {Promise<void>}
  */
 export async function closeContext(ctx) {
+  if (ctx.unconfigured) return;
   try {
     await ctx.embeddings.close();
   } finally {

@@ -9,8 +9,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { TRIED, checkExplicitVault, cleanValue, resolveVault } from './detect.js';
 import { VaultError } from './errors.js';
 import { isLoopbackHost } from './search/http.js';
+import { CLIENT_IDS } from './snippets.js';
 import { sha256Hex } from './util/fsx.js';
 
 /**
@@ -29,7 +31,14 @@ import { sha256Hex } from './util/fsx.js';
  *              batchTimeoutMs: number, queryTimeoutMs: number }} embeddings
  * @property {'error'|'warn'|'info'|'debug'} logLevel
  * @property {boolean} check
+ * @property {'argument'|'environment'|'cwd'|'obsidian'} [vaultSource]  how the vault was selected
+ * @property {number} [otherVaults]        other vaults in Obsidian's registry (cwd and obsidian sources)
+ * @property {{ tried: string[] }} [unconfigured]  set when no vault was found: the server answers every tool call with VAULT_NOT_CONFIGURED
  */
+
+export const NOT_CONFIGURED_MESSAGE =
+  'No Obsidian vault is configured and none was found on this machine. Ask the user for the folder that holds their notes. ' +
+  'Then add it as the first argument of the server command, for example: npx -y vault-graph-mcp "/path/to/vault". Restart the MCP client afterwards.';
 
 export const DEFAULTS = Object.freeze({
   maxFileSize: 2097152,
@@ -52,11 +61,16 @@ export const HELP_TEXT = `vault-graph-mcp: MCP server for a folder of Markdown n
 Usage:
   vault-graph-mcp [vault] [options]
 
+The vault is the first argument, --vault, VAULT_GRAPH_VAULT or VAULT_PATH. Without
+any of them the server uses the current folder when it holds a ".obsidian" folder,
+then the vault that Obsidian opened last.
+
 Options:
   --vault <path>             Vault root directory (or first positional argument).
-                             Env: VAULT_GRAPH_VAULT
-  --allow-write              Register the write tools (create_note, append_to_note,
-                             update_frontmatter). Off by default. No env variable.
+                             Env: VAULT_GRAPH_VAULT (alias: VAULT_PATH)
+  --allow-write              Register the write tools (vault_create_note, vault_append_to_note,
+                             vault_update_frontmatter). Off by default. Needs an explicit
+                             vault path. No env variable.
   --ignore <glob>            Extra ignore glob. Repeatable.
                              Env: VAULT_GRAPH_IGNORE (comma separated)
   --max-file-size <bytes>    Skip larger files. Default ${DEFAULTS.maxFileSize}.
@@ -80,6 +94,10 @@ Options:
   --log-level <level>        error, warn, info or debug. Logs go to stderr. Default ${DEFAULTS.logLevel}.
                              Env: VAULT_GRAPH_LOG_LEVEL
   --check                    Build the index, print vault statistics as JSON, exit.
+  --list-vaults              Print the vaults Obsidian knows about and the one this
+                             server would use, as JSON, then exit.
+  --print-config <client>    Print the setup snippet for claude-code, claude-desktop, cursor,
+                             vscode, codex or generic, with the vault path pinned, then exit.
   -h, --help                 Show this help.
   -v, --version              Show the version.
 
@@ -102,6 +120,8 @@ const CLI_OPTIONS = /** @type {const} */ ({
   'allow-remote-embeddings': { type: 'boolean' },
   'log-level': { type: 'string' },
   check: { type: 'boolean' },
+  'list-vaults': { type: 'boolean' },
+  'print-config': { type: 'string' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 });
@@ -133,8 +153,8 @@ function nonEmpty(value) {
  *
  * @param {string[]} argv arguments after the script name
  * @param {Record<string, string|undefined>} [env]
- * @returns {{ help: boolean, version: boolean, options: {
- *   vault: string|undefined, allowWrite: boolean, ignore: string[], maxFileSize: number, maxNotes: number,
+ * @returns {{ help: boolean, version: boolean, listVaults: boolean, printConfig: string|undefined, options: {
+ *   vault: string|undefined, vaultSource: 'argument'|'environment'|undefined, vaultFrom: string|null, allowWrite: boolean, ignore: string[], maxFileSize: number, maxNotes: number,
  *   maxOutputChars: number, cacheDir: string|undefined, noCache: boolean, noWatch: boolean, noEmbeddings: boolean,
  *   cache: boolean, watch: boolean, embeddings: boolean, ollamaUrl: string, embeddingModel: string,
  *   allowRemoteEmbeddings: boolean, logLevel: 'error'|'warn'|'info'|'debug', check: boolean } }}
@@ -154,7 +174,30 @@ export function parseCli(argv, env = {}) {
   if (positionals.length === 1 && values.vault !== undefined && values.vault !== positionals[0]) {
     throw usage('vault path given twice (positional argument and --vault)');
   }
-  const vault = nonEmpty(values.vault) ?? nonEmpty(positionals[0]) ?? nonEmpty(env.VAULT_GRAPH_VAULT);
+  /** @type {string|undefined} */
+  let vault;
+  /** @type {'argument'|'environment'|undefined} */
+  let vaultSource;
+  /** @type {string|null} */
+  let vaultFrom = null;
+  for (const [value, source, from] of /** @type {const} */ ([
+    [values.vault, 'argument', '--vault'],
+    [positionals[0], 'argument', 'the first argument'],
+    [env.VAULT_GRAPH_VAULT, 'environment', 'VAULT_GRAPH_VAULT'],
+    [env.VAULT_PATH, 'environment', 'VAULT_PATH'],
+  ])) {
+    if (cleanValue(value) !== undefined) {
+      vault = value;
+      vaultSource = source;
+      vaultFrom = from;
+      break;
+    }
+  }
+
+  const printConfig = nonEmpty(values['print-config']);
+  if (printConfig !== undefined && !CLIENT_IDS.includes(/** @type {any} */ (printConfig))) {
+    throw usage(`--print-config needs one of: ${CLIENT_IDS.join(', ')}`);
+  }
 
   let ignore = [];
   if (values.ignore && values.ignore.length > 0) ignore = values.ignore;
@@ -197,8 +240,12 @@ export function parseCli(argv, env = {}) {
   return {
     help: values.help === true,
     version: values.version === true,
+    listVaults: values['list-vaults'] === true,
+    printConfig,
     options: {
       vault,
+      vaultSource,
+      vaultFrom,
       allowWrite: values['allow-write'] === true,
       ignore,
       maxFileSize,
@@ -331,15 +378,7 @@ export async function buildConfig(options, env = {}) {
     throw usage(`--max-output-chars must be between ${DEFAULTS.minOutputChars} and ${DEFAULTS.maxOutputCharsLimit}`);
   }
 
-  let vaultRoot;
-  try {
-    vaultRoot = await fs.realpath(path.resolve(String(options.vault)));
-    const stat = await fs.stat(vaultRoot);
-    if (!stat.isDirectory()) throw usage('vault path is not a directory');
-  } catch (err) {
-    if (err instanceof VaultError) throw err;
-    throw usage('vault path does not exist or cannot be read');
-  }
+  const vaultRoot = await checkExplicitVault(String(options.vault), options.vaultSource === 'environment' ? options.vaultFrom ?? null : null);
 
   // The URL is validated even when embeddings are off, so a risky setting never goes unnoticed.
   const url = checkEmbeddingsUrl(options.ollamaUrl ?? DEFAULTS.ollamaUrl, options.allowRemoteEmbeddings === true);
@@ -380,18 +419,66 @@ export async function buildConfig(options, env = {}) {
     },
     logLevel: options.logLevel ?? DEFAULTS.logLevel,
     check: options.check === true,
+    vaultSource: options.vaultSource ?? 'argument',
+    otherVaults: options.otherVaults ?? 0,
   };
 }
 
 /**
- * Full configuration: parses, validates and resolves the vault path.
+ * Config of a server that found no vault. It has no index and no embeddings.
+ * @param {Record<string, any>} options
+ * @returns {Config}
+ */
+function unconfiguredConfig(options) {
+  return {
+    vaultRoot: '',
+    vaultName: '',
+    allowWrite: false,
+    ignore: [],
+    maxFileSize: options.maxFileSize ?? DEFAULTS.maxFileSize,
+    maxNotes: options.maxNotes ?? DEFAULTS.maxNotes,
+    maxOutputChars: options.maxOutputChars ?? DEFAULTS.maxOutputChars,
+    cacheDir: null,
+    watch: false,
+    embeddings: {
+      enabled: false,
+      url: DEFAULTS.ollamaUrl,
+      model: DEFAULTS.embeddingModel,
+      allowRemote: false,
+      docPrefix: '',
+      queryPrefix: '',
+      batchSize: DEFAULTS.embeddingBatchSize,
+      batchTimeoutMs: DEFAULTS.embeddingBatchTimeoutMs,
+      queryTimeoutMs: DEFAULTS.embeddingQueryTimeoutMs,
+    },
+    logLevel: options.logLevel ?? DEFAULTS.logLevel,
+    check: false,
+    unconfigured: { tried: [...TRIED] },
+  };
+}
+
+/**
+ * Full configuration: parses the arguments, finds the vault, validates and fills in defaults.
  *
  * @param {string[]} argv
  * @param {Record<string, string|undefined>} [env]
- * @returns {Promise<Config>}
- * @throws {VaultError} INVALID_ARGUMENT
+ * @param {{ cwd?: string, platform?: string, home?: string }} [where] working directory, platform and home
+ *   directory used to find the vault. They default to the real ones. Tests pass their own.
+ * @returns {Promise<Config>} a config with `unconfigured` set when no vault was found and the server may start anyway
+ * @throws {VaultError} INVALID_ARGUMENT, also when no vault was found and `--check` or `--allow-write` is set
  */
-export async function loadConfig(argv, env = {}) {
+export async function loadConfig(argv, env = {}, where = {}) {
   const { options } = parseCli(argv, env);
-  return buildConfig(options, env);
+  const resolved = await resolveVault(options, env, where.cwd ?? process.cwd(), where.platform ?? process.platform, where.home ?? os.homedir());
+  if (!resolved) {
+    if (options.check || options.allowWrite) throw usage(NOT_CONFIGURED_MESSAGE);
+    return unconfiguredConfig(options);
+  }
+  if (options.allowWrite && resolved.source !== 'argument' && resolved.source !== 'environment') {
+    throw usage('--allow-write needs an explicit vault path');
+  }
+  return buildConfig(
+    { ...options, vault: resolved.path, vaultSource: resolved.source, vaultFrom: resolved.from, otherVaults: resolved.otherVaults },
+    env,
+  );
 }

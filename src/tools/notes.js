@@ -18,6 +18,7 @@ import {
   frameText,
   handler,
   iso,
+  notConfigured,
   ok,
   okWithText,
   paged,
@@ -317,6 +318,7 @@ export function registerNoteTools(server, ctx) {
       mimeType: 'text/markdown',
     },
     async (uri, variables) => {
+      if (ctx.unconfigured) throw notConfigured(ctx);
       await index.ready;
       await index.ensureFresh();
       const raw = Array.isArray(variables.path) ? variables.path.join('/') : String(variables.path ?? '');

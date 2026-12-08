@@ -32,6 +32,7 @@ describe('errors', () => {
         'IO_ERROR',
         'NOTE_NOT_FOUND',
         'PATH_OUTSIDE_VAULT',
+        'VAULT_NOT_CONFIGURED',
         'WRITE_DISABLED',
       ],
     );

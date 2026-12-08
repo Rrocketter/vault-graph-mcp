@@ -5,10 +5,13 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { HELP_TEXT, loadConfig, parseCli } from './config.js';
+import { HELP_TEXT, NOT_CONFIGURED_MESSAGE, loadConfig, parseCli } from './config.js';
+import { readRegistry, registryFiles, resolveVault } from './detect.js';
 import { VaultError, fsErrorCode } from './errors.js';
+import { stdioSnippet } from './snippets.js';
 import { VERSION, closeContext, createContext, createServer, startContext } from './server.js';
 import { buildVaultStats } from './tools/notes.js';
 
@@ -31,6 +34,47 @@ function usageError(err) {
   const message = err instanceof VaultError ? err.message : 'invalid arguments';
   process.stderr.write(`vault-graph-mcp: ${message}\nRun "vault-graph-mcp --help" for usage.\n`);
   return 2;
+}
+
+/**
+ * `--list-vaults`: the vaults Obsidian knows about, and the one this server would use.
+ * @param {ReturnType<typeof parseCli>} parsed
+ * @param {Record<string, string|undefined>} env
+ * @param {{ cwd: string, platform: string, home: string }} where
+ * @returns {Promise<number>}
+ */
+async function runListVaults(parsed, env, where) {
+  try {
+    const resolved = await resolveVault(parsed.options, env, where.cwd, where.platform, where.home);
+    const entries = await readRegistry(registryFiles(where.platform, env, where.home));
+    const vaults = entries
+      .sort((a, b) => b.ts - a.ts || (a.path < b.path ? -1 : 1))
+      .map((e) => ({ path: e.path, name: e.name, open: e.open, last_opened: e.ts > 0 ? new Date(e.ts).toISOString().replace(/\.\d{3}Z$/, 'Z') : null }));
+    const selected = resolved ? { path: resolved.path, source: resolved.source } : null;
+    await writeOut(`${JSON.stringify({ selected, vaults })}\n`);
+    return 0;
+  } catch (err) {
+    return usageError(err);
+  }
+}
+
+/**
+ * `--print-config <client>`: the setup snippet with the resolved vault path pinned.
+ * @param {ReturnType<typeof parseCli>} parsed
+ * @param {Record<string, string|undefined>} env
+ * @param {{ cwd: string, platform: string, home: string }} where
+ * @returns {Promise<number>}
+ */
+async function runPrintConfig(parsed, env, where) {
+  try {
+    const resolved = await resolveVault(parsed.options, env, where.cwd, where.platform, where.home);
+    if (!resolved) return usageError(new VaultError('VAULT_NOT_CONFIGURED', NOT_CONFIGURED_MESSAGE));
+    const snippet = stdioSnippet(/** @type {any} */ (parsed.printConfig), { vaultPath: resolved.path });
+    await writeOut(`${snippet.text}\n`);
+    return 0;
+  } catch (err) {
+    return usageError(err);
+  }
 }
 
 /**
@@ -103,6 +147,11 @@ function runServer(config) {
     server
       .connect(transport)
       .then(() => {
+        if (config.unconfigured) {
+          ctx.log.warn('no vault is configured and none was found: every tool call will report that. Pass the vault path as the first argument');
+        } else {
+          ctx.log.info('vault selected', { source: config.vaultSource, name: config.vaultName });
+        }
         ctx.log.info('server started', {
           version: ctx.version,
           writes: config.allowWrite,
@@ -122,9 +171,16 @@ function runServer(config) {
 /**
  * @param {string[]} [argv] arguments after the script name
  * @param {Record<string, string|undefined>} [env]
+ * @param {{ cwd?: string, platform?: string, home?: string }} [where] working directory, platform and home
+ *   directory used to find the vault. They default to the real ones. Tests pass their own.
  * @returns {Promise<number>} exit code: 0 success, 1 runtime failure, 2 usage or configuration error
  */
-export async function main(argv = process.argv.slice(2), env = process.env) {
+export async function main(argv = process.argv.slice(2), env = process.env, where = {}) {
+  const place = {
+    cwd: /** @type {{ cwd?: string }} */ (where).cwd ?? process.cwd(),
+    platform: /** @type {{ platform?: string }} */ (where).platform ?? process.platform,
+    home: /** @type {{ home?: string }} */ (where).home ?? os.homedir(),
+  };
   let parsed;
   try {
     parsed = parseCli(argv, env);
@@ -139,9 +195,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     await writeOut(`${VERSION}\n`);
     return 0;
   }
+  if (parsed.listVaults) return runListVaults(parsed, env, place);
+  if (parsed.printConfig) return runPrintConfig(parsed, env, place);
   let config;
   try {
-    config = await loadConfig(argv, env);
+    config = await loadConfig(argv, env, place);
   } catch (err) {
     return usageError(err);
   }

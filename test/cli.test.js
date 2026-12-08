@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 import { DEFAULTS, HELP_TEXT, parseCli, loadConfig, vaultHash, defaultCacheBase } from '../src/config.js';
+import { registryFiles } from '../src/detect.js';
 import {
   COMPANY_VAULT,
   ENTRY,
@@ -372,7 +373,6 @@ describe('configuration', () => {
     const file = path.join(FIXTURE_VAULT, 'Home.md');
     /** @type {string[][]} */
     const bad = [
-      [],
       ['/no/such/vault/anywhere'],
       [file],
       [FIXTURE_VAULT, COMPANY_VAULT],
@@ -473,7 +473,8 @@ describe('command line', () => {
   it('exits 2 with one line and a hint for usage and configuration errors', async () => {
     /** @type {Array<[string, string[], Record<string, string>?]>} */
     const cases = [
-      ['no vault', []],
+      ['check with no vault', ['--check']],
+      ['write with no vault', ['--allow-write']],
       ['vault does not exist', [path.join(sandbox, 'no-such-vault')]],
       ['vault is a file', [path.join(FIXTURE_VAULT, 'Home.md')]],
       ['unknown flag', [FIXTURE_VAULT, '--frobnicate']],
@@ -864,5 +865,97 @@ describe('stdio session', () => {
       await session.kill();
       await vault.cleanup();
     }
+  });
+});
+
+describe('zero-config options', () => {
+  /**
+   * A fake home with an Obsidian registry that lists the given vaults.
+   * @param {Record<string, { path: string, ts?: number, open?: boolean }>} vaults
+   * @returns {Promise<string>} environment value for HOME
+   */
+  async function fakeHome(vaults) {
+    const home = await fs.mkdtemp(path.join(sandbox, 'zc-home-'));
+    const file = registryFiles(process.platform, {}, home)[0];
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ vaults }));
+    return home;
+  }
+  /** @param {string} home */
+  const homeEnv = (home) => ({ HOME: home, USERPROFILE: home });
+
+  it('--list-vaults prints the registry and the selected vault', async () => {
+    const home = await fakeHome({ aaaaaaaaaaaaaaaa: { path: await fs.realpath(FIXTURE_VAULT), ts: 1700000000000, open: true } });
+    const result = await run(['--list-vaults'], { env: homeEnv(home) });
+    assert.equal(result.code, 0, result.stderr);
+    const out = JSON.parse(result.stdout);
+    assert.deepEqual(out, {
+      selected: { path: await fs.realpath(FIXTURE_VAULT), source: 'obsidian' },
+      vaults: [{ path: await fs.realpath(FIXTURE_VAULT), name: 'vault', open: true, last_opened: '2023-11-14T22:13:20Z' }],
+    });
+  });
+
+  it('--list-vaults with nothing found prints selected null', async () => {
+    const result = await run(['--list-vaults']);
+    assert.equal(result.code, 0);
+    assert.deepEqual(JSON.parse(result.stdout), { selected: null, vaults: [] });
+  });
+
+  it('--list-vaults shows the explicit vault as selected and exits 2 for a bad one', async () => {
+    const ok = await run(['--list-vaults', COMPANY_VAULT]);
+    assert.equal(JSON.parse(ok.stdout).selected.source, 'argument');
+    const bad = await run(['--list-vaults'], { env: { VAULT_PATH: path.join(sandbox, 'nowhere') } });
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /vault path from VAULT_PATH does not exist or is not a directory/);
+    assert.equal(bad.stdout, '');
+  });
+
+  it('--print-config pins the resolved path, for every client', async () => {
+    for (const client of ['claude-code', 'claude-desktop', 'cursor', 'vscode', 'codex', 'generic']) {
+      const result = await run(['--print-config', client, FIXTURE_VAULT]);
+      assert.equal(result.code, 0, `${client}: ${result.stderr}`);
+      assert.ok(result.stdout.includes('vault-graph-mcp'), client);
+      assert.ok(result.stdout.includes(await fs.realpath(FIXTURE_VAULT)), client);
+    }
+    assert.match((await run(['--print-config', 'claude-code', FIXTURE_VAULT])).stdout, /^claude mcp add vault-graph --scope user -- npx -y vault-graph-mcp /);
+  });
+
+  it('--print-config exits 2 for an unknown client or when no vault resolves', async () => {
+    const unknown = await run(['--print-config', 'emacs', FIXTURE_VAULT]);
+    assert.equal(unknown.code, 2);
+    assert.match(unknown.stderr, /--print-config needs one of/);
+    const none = await run(['--print-config', 'claude-code']);
+    assert.equal(none.code, 2);
+    assert.match(none.stderr, /No Obsidian vault is configured/);
+    assert.equal(none.stdout, '');
+  });
+
+  it('the help text describes the new options, the alias and the order', () => {
+    for (const text of ['--list-vaults', '--print-config', 'VAULT_PATH', '.obsidian', 'vault_create_note']) assert.ok(HELP_TEXT.includes(text), text);
+  });
+
+  it('a server with no explicit path uses the vault from the registry', async () => {
+    const home = await fakeHome({ x: { path: await fs.realpath(FIXTURE_VAULT), ts: 5, open: true } });
+    const result = await run(['--check', '--no-cache', '--no-embeddings'], { env: homeEnv(home) });
+    assert.equal(result.code, 0, result.stderr);
+    const stats = JSON.parse(result.stdout);
+    assert.equal(stats.vault.notes, 17);
+  });
+
+  it('VAULT_PATH works as an alias, and a bad one exits 2 without falling through', async () => {
+    const home = await fakeHome({ x: { path: await fs.realpath(FIXTURE_VAULT), ts: 5, open: true } });
+    const good = await run(['--check', '--no-cache', '--no-embeddings'], { env: { ...homeEnv(home), VAULT_PATH: COMPANY_VAULT } });
+    assert.equal(good.code, 0, good.stderr);
+    assert.notEqual(JSON.parse(good.stdout).vault.notes, 17);
+    const bad = await run(['--check', '--no-cache'], { env: { ...homeEnv(home), VAULT_PATH: path.join(sandbox, 'nowhere') } });
+    assert.equal(bad.code, 2);
+    assert.equal(bad.stdout, '');
+  });
+
+  it('--allow-write with a detected vault exits 2', async () => {
+    const home = await fakeHome({ x: { path: await fs.realpath(FIXTURE_VAULT), ts: 5, open: true } });
+    const result = await run(['--allow-write', '--no-cache'], { env: homeEnv(home) });
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /--allow-write needs an explicit vault path/);
   });
 });

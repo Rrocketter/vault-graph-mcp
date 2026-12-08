@@ -13,6 +13,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { NOT_CONFIGURED_MESSAGE } from '../config.js';
 import { VaultError, fsErrorCode } from '../errors.js';
 import { argsHash, decodeCursor, encodeCursor, fitList, paginate } from '../util/cursor.js';
 import { mapLimit } from '../util/fsx.js';
@@ -163,6 +164,14 @@ function stackFrames(err) {
 }
 
 /**
+ * @param {Ctx} ctx
+ * @returns {VaultError} VAULT_NOT_CONFIGURED, with the places that were tried
+ */
+export function notConfigured(ctx) {
+  return new VaultError('VAULT_NOT_CONFIGURED', NOT_CONFIGURED_MESSAGE, { tried: ctx.unconfigured?.tried ?? [] });
+}
+
+/**
  * Wraps a tool function: waits for the index, catches errors and enforces the output cap.
  *
  * @param {Ctx} ctx
@@ -174,6 +183,7 @@ function stackFrames(err) {
 export function handler(ctx, name, fn) {
   return async (args) => {
     try {
+      if (ctx.unconfigured) throw notConfigured(ctx);
       await ctx.index.ready;
       await ctx.index.ensureFresh();
       const value = await fn(args && typeof args === 'object' ? args : {});
