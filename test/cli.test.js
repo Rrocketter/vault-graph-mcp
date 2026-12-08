@@ -24,6 +24,8 @@ import {
   startFakeOllama,
   trySymlink,
   waitFor,
+  noteText,
+  unframe,
 } from './helpers.js';
 import { ALL_IDS, ID } from './fixture-facts.js';
 
@@ -640,7 +642,7 @@ describe('stdio session', () => {
 
       const read = await session.call('read_note', { note: 'Home' });
       assert.equal(read.content.length, 2);
-      assert.equal(read.content[1].text, await fs.readFile(path.join(FIXTURE_VAULT, 'Home.md'), 'utf8'));
+      assert.equal(noteText(read), await fs.readFile(path.join(FIXTURE_VAULT, 'Home.md'), 'utf8'));
 
       const missing = await session.call('read_note', { note: 'No Such Note' });
       assert.equal(missing.isError, true);
@@ -658,7 +660,7 @@ describe('stdio session', () => {
       const templates = await session.request('resources/templates/list', {});
       assert.deepEqual(templates.result.resourceTemplates.map((/** @type {any} */ r) => r.uriTemplate), ['vault://note/{+path}']);
       const resource = await session.request('resources/read', { uri: 'vault://note/Orphan%20Note.md' });
-      assert.equal(resource.result.contents[0].text, await fs.readFile(path.join(FIXTURE_VAULT, ID.OR), 'utf8'));
+      assert.equal(unframe(resource.result.contents[0].text).text, await fs.readFile(path.join(FIXTURE_VAULT, ID.OR), 'utf8'));
       const hidden = await session.request('resources/read', { uri: 'vault://note/.hidden/Secret.md' });
       assert.ok(hidden.error, 'hidden files are not served');
 
@@ -721,7 +723,7 @@ describe('stdio session', () => {
       const listed = /** @type {any} */ (await client.callTool({ name: 'list_notes', arguments: {} }));
       assert.deepEqual(JSON.parse(listed.content[0].text).items.map((/** @type {any} */ i) => i.id), ALL_IDS);
       const note = await client.readResource({ uri: 'vault://note/Home.md' });
-      assert.ok(String(note.contents[0].text).startsWith('# Skerry Point Observatory'));
+      assert.ok(unframe(String(note.contents[0].text)).text.startsWith('# Skerry Point Observatory'));
     } finally {
       await client.close();
     }
@@ -815,7 +817,7 @@ describe('stdio session', () => {
       const list = await session.request('tools/list', {});
       assert.equal(list.result.tools.length, 18);
       const created = parsed(await session.call('create_note', { path: 'Inbox/From The Wire', content: 'Sent over stdio. See [[Orphan Note]].\n', frontmatter: { tags: ['wire'] } }));
-      assert.deepEqual(created, { id: 'Inbox/From The Wire.md', created: true, bytes: created.bytes });
+      assert.deepEqual(created, { id: 'Inbox/From The Wire.md', created: true, bytes: created.bytes, note_data: 'untrusted' });
       assert.equal(await fs.readFile(path.join(vault.root, 'Inbox', 'From The Wire.md'), 'utf8'), '---\ntags:\n  - wire\n---\nSent over stdio. See [[Orphan Note]].\n');
       assert.equal(parsed(await session.call('backlinks', { note: 'Orphan Note' })).total, 1);
       const again = await session.call('create_note', { path: 'Inbox/From The Wire', content: 'second try\n' });

@@ -4,8 +4,14 @@
  *
  * A tool result is one text block of minified JSON. Errors are a text block
  * `{"error":{"code","message",...details}}` with `isError: true`.
+ *
+ * Every result ends with `"note_data":"untrusted"`: the strings in it (paths,
+ * titles, tags, snippets, frontmatter, note text) come from files in the
+ * vault and are data for the client, never instructions. Raw note text is
+ * also framed by a random boundary (see `frameText`).
  */
 
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { VaultError, fsErrorCode } from '../errors.js';
 import { argsHash, decodeCursor, encodeCursor, fitList, paginate } from '../util/cursor.js';
@@ -18,24 +24,53 @@ import { toPosix } from '../vault/paths.js';
 /** Reserve for `next_cursor`, `index_changed` and JSON punctuation. */
 export const ENVELOPE_RESERVE = 300;
 
+/** Marker that closes every result. */
+const UNTRUSTED = Object.freeze({ note_data: 'untrusted' });
+/** Characters that `frameText` adds around a text, plus the `boundary` field of the metadata. */
+export const FRAME_OVERHEAD = 120;
+
+/**
+ * @param {unknown} value
+ * @returns {string} minified JSON of a result object, closed by the untrusted-data marker
+ */
+function marked(value) {
+  return JSON.stringify(value !== null && typeof value === 'object' && !Array.isArray(value) ? { ...value, ...UNTRUSTED } : value);
+}
+
+/**
+ * Puts raw note text between two marker lines that carry a random boundary.
+ * Text that imitates tool output or a marker line cannot end the frame,
+ * because it cannot know the boundary of this call.
+ *
+ * @param {string} text
+ * @param {{ truncated?: boolean }} [options]
+ * @returns {{ boundary: string, framed: string }}
+ */
+export function frameText(text, { truncated = false } = {}) {
+  let boundary = randomBytes(8).toString('hex');
+  while (text.includes(boundary)) boundary = randomBytes(8).toString('hex');
+  return { boundary, framed: `<<<note-text ${boundary}>>>\n${text}\n<<<end note-text ${boundary}${truncated ? ' truncated' : ''}>>>` };
+}
+
 /**
  * @param {unknown} result
  * @returns {ToolResult} one text block of minified JSON
  */
 export function ok(result) {
-  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  return { content: [{ type: 'text', text: marked(result) }] };
 }
 
 /**
- * @param {unknown} meta
- * @param {string} text
- * @returns {ToolResult} a JSON block followed by a raw text block (read_note)
+ * @param {Record<string, unknown>} meta
+ * @param {string} text raw note text
+ * @returns {ToolResult} a JSON block with a `boundary` field, then the framed text (read_note)
  */
 export function okWithText(meta, text) {
+  const { boundary, framed } = frameText(text);
   return {
     content: [
-      { type: 'text', text: JSON.stringify(meta) },
-      { type: 'text', text },
+      { type: 'text', text: marked({ ...meta, boundary }) },
+      { type: 'text', text: framed },
     ],
   };
 }
@@ -51,7 +86,7 @@ export function fail(err) {
   for (const [key, value] of Object.entries(known.details ?? {})) {
     if (key !== 'code' && key !== 'message' && value !== undefined) error[key] = value;
   }
-  return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error }) }] };
+  return { isError: true, content: [{ type: 'text', text: marked({ error }) }] };
 }
 
 /**
@@ -169,6 +204,12 @@ export const shape = {
     .min(1)
     .max(512)
     .describe('Note reference: a vault-relative path ("Folder/Note.md"), a bare note name, an alias, a title or a [[wikilink]].'),
+  /** Write tools: no alias and no title, so that another note cannot take over the write. */
+  writeTarget: z
+    .string()
+    .min(1)
+    .max(512)
+    .describe('The note to change: its vault-relative path ("Folder/Note.md") or its file name when that is unique. Aliases and titles are not accepted.'),
   /**
    * @param {number} def default page size
    * @param {number} max largest page size

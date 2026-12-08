@@ -344,7 +344,7 @@ export function registerGraphTools(server, ctx) {
         'List link targets that match no note, most used first, with the notes that contain them. ' +
         'Use this to find notes that are referenced but not written yet. Pass "note" to look at one note only.',
       inputSchema: {
-        note: shape.note.optional().describe('Only links written in this note.'),
+        note: shape.note.optional().describe('Only links written in this note. Accepts a vault-relative path, a bare note name, an alias, a title or a [[wikilink]].'),
         limit: shape.limit(50, 200),
         cursor: shape.cursor,
       },
@@ -523,7 +523,9 @@ export function registerGraphTools(server, ctx) {
       title: 'Notes by frontmatter',
       description:
         'List the notes whose frontmatter property matches. Keys are case-insensitive and may be a dot path. ' +
-        'Without a value the tool lists the notes that have the key. Operators: eq, ne, contains, exists, missing, gt, gte, lt, lte.',
+        'Without a value the tool lists the notes that have the key. Operators: eq and ne (equal or not equal, without regard to letter case, among the notes that have the key; ' +
+        'a list is equal when one of its items is), contains (part of a text value or of a list item), exists and missing (the key is there or not), ' +
+        'gt, gte, lt and lte (numbers by value, everything else in text order, which sorts ISO dates correctly).',
       inputSchema: {
         key: z.string().min(1).max(200).describe('Frontmatter key. Use a dot path for nested keys, for example "project.status".'),
         value: z.union([z.string().max(1000), z.number(), z.boolean()]).optional().describe('Value to compare with.'),

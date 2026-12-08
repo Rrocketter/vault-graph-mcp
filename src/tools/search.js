@@ -27,7 +27,8 @@ export function registerSearchTools(server, ctx) {
       title: 'Search notes',
       description:
         'Search the vault by keywords and, when embeddings are available, by meaning. This is the entry point when you do not know which note to open. ' +
-        'Put a phrase in double quotes for an exact match. Results carry a snippet. Read the note with read_note for the full text. ' +
+        'Put a phrase in double quotes for an exact match. Keywords match whole words without stemming, so try word variants ("run", "running") when a search finds nothing. ' +
+        'Results carry a snippet. Read the note with read_note for the full text. ' +
         'The "semantic" field tells whether meaning-based results were used.',
       inputSchema: {
         query: z.string().min(1).max(500).describe('Search text. Use "double quotes" around an exact phrase.'),
@@ -113,7 +114,8 @@ export function registerSearchTools(server, ctx) {
     {
       title: 'Related notes',
       description:
-        'Find notes related to a note, by shared links (Adamic-Adar) and, when embeddings are available, by meaning. ' +
+        'Find notes related to a note: notes that share link neighbours with it (few shared neighbours with many links count less) and, ' +
+        'when embeddings are available, notes with a similar meaning. ' +
         'Use exclude_linked to see only notes that are not linked to it yet.',
       inputSchema: {
         note: shape.note,

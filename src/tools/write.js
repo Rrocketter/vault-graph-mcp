@@ -14,7 +14,14 @@ const REPLACING = Object.freeze({ readOnlyHint: false, destructiveHint: true, id
 
 const scalar = z.union([z.string().max(10000), z.number(), z.boolean()]);
 const frontmatterValue = z.union([scalar, z.null(), z.array(scalar).max(200)]);
-const frontmatterMap = z.record(z.string().min(1).max(200), frontmatterValue);
+// zod drops a "__proto__" key without a word. A dropped key is a silent partial write, so it is refused.
+const frontmatterMap = z.preprocess((value, ctx) => {
+  if (value !== null && typeof value === 'object' && Object.hasOwn(value, '__proto__')) {
+    ctx.issues.push({ code: 'custom', message: '"__proto__" is not allowed as a property name', input: value });
+    return z.NEVER;
+  }
+  return value;
+}, z.record(z.string().min(1).max(200), frontmatterValue));
 
 /**
  * @param {import('@modelcontextprotocol/sdk/server/mcp.js').McpServer} server
@@ -47,9 +54,9 @@ export function registerWriteTools(server, ctx) {
       title: 'Append to note',
       description:
         'Append text to the end of a note, or to the end of one section when "heading" is given. Existing text is never changed. ' +
-        'The heading must exist. It is not created.',
+        'The heading must exist. It is not created. Notes that are read-only or not valid UTF-8 are refused.',
       inputSchema: {
-        note: shape.note,
+        note: shape.writeTarget,
         content: z.string().min(1).max(1000000).describe('Markdown text to append.'),
         heading: z.string().max(300).optional().describe('Append to the end of the section under this heading.'),
       },
@@ -70,9 +77,9 @@ export function registerWriteTools(server, ctx) {
       title: 'Update frontmatter',
       description:
         'Set or remove top-level frontmatter properties of a note. Other properties and the note body keep their exact text. ' +
-        'Fails without writing when the frontmatter uses YAML this server cannot edit safely.',
+        'Fails without writing when the frontmatter uses YAML this server cannot edit safely. An existing key must be named with the spelling it has in the note.',
       inputSchema: {
-        note: shape.note,
+        note: shape.writeTarget,
         set: frontmatterMap.optional().describe('Properties to set: strings, numbers, booleans, null, or lists of those.'),
         remove: z.array(z.string().min(1).max(200)).max(100).optional().describe('Property names to remove.'),
       },

@@ -21,6 +21,7 @@ import {
   openContext,
   tempLeftovers,
   trySymlink,
+  noteText,
 } from './helpers.js';
 import { ID } from './fixture-facts.js';
 
@@ -167,7 +168,7 @@ describe('create_note', () => {
       assert.deepEqual((await callJson(env.client, 'tag_notes', { tag: 'fresh' })).items.map((/** @type {any} */ i) => i.id), ['Inbox/New Idea.md']);
       assert.equal((await callJson(env.client, 'vault_stats')).vault.notes, 18);
       const read = await callRaw(env.client, 'read_note', { note: 'New Idea' });
-      assert.ok(read.content[1].text.includes('quokka census'));
+      assert.ok(noteText(read).includes('quokka census'));
       await callJson(env.client, 'create_note', { path: 'Missing Page', content: 'Now it exists.\n' });
       const unresolved = await callJson(env.client, 'unresolved_links', {});
       assert.deepEqual(unresolved.items.map((/** @type {any} */ i) => i.target), ['Unwritten Idea'], 'old links to the new name resolve now');
@@ -392,7 +393,7 @@ describe('create_note', () => {
       assert.equal(result.id.normalize('NFC'), 'Notizen/\u00dcber caf\u00e9 \u6771\u4eac.md');
       assert.equal(result.bytes, Buffer.byteLength('Gr\u00fc\u00dfe.\n'));
       const read = await callRaw(env.client, 'read_note', { note: '\u00fcber caf\u00e9 \u6771\u4eac' });
-      assert.equal(read.content[1].text, 'Gr\u00fc\u00dfe.\n');
+      assert.equal(noteText(read), 'Gr\u00fc\u00dfe.\n');
     } finally {
       await env.close();
     }
@@ -820,7 +821,7 @@ describe('update_frontmatter', () => {
       assert.equal((await callJson(env.client, 'backlinks', { note: 'Noise Floor' })).total, 4, 'links are untouched');
       const read = await callRaw(env.client, 'read_note', { note: ID.SN });
       assert.deepEqual(JSON.parse(read.content[0].text).frontmatter, { tags: ['concept', 'physics/statistics'], aliases: ['Noise Floor'] });
-      assert.ok(read.content[1].text.includes('Random variation'));
+      assert.ok(noteText(read).includes('Random variation'));
     } finally {
       await env.close();
     }
@@ -952,6 +953,25 @@ describe('conflict detection', () => {
       assert.deepEqual(await listFiles(env.vault.root), ['Other.md']);
     } finally {
       t.mock.restoreAll();
+      await env.close();
+    }
+  });
+});
+
+describe('property names that cannot be written', () => {
+  it('refuses a "__proto__" key instead of dropping it', async () => {
+    const env = await writable({ files: { 'Q.md': 'body\n' } });
+    try {
+      const args = JSON.parse('{"note":"Q","set":{"__proto__":"x","a":1}}');
+      const err = await callError(env.client, 'update_frontmatter', args);
+      assert.match(err.message, /__proto__/);
+      assert.equal(await env.read('Q.md'), 'body\n', 'nothing was written, not even the other key');
+      const create = JSON.parse('{"path":"R","frontmatter":{"__proto__":"x"}}');
+      assert.match((await callError(env.client, 'create_note', create)).message, /__proto__/);
+      assert.equal(await env.exists('R.md'), false);
+      assert.equal(/** @type {any} */ ({}).a, undefined);
+      assert.equal((await callJson(env.client, 'update_frontmatter', { note: 'Q', set: { a: 1 } })).updated, true);
+    } finally {
       await env.close();
     }
   });

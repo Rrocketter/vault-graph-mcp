@@ -244,7 +244,43 @@ export async function callJson(client, name, args = {}) {
     throw Object.assign(new Error(`tool ${name} returned an error: ${text}`), { result });
   }
   assert.equal(result.content[0].type, 'text');
-  return JSON.parse(text);
+  const parsed = JSON.parse(text);
+  // Every result is closed by the untrusted-data marker. It is checked here once and removed,
+  // so that tests can compare whole results.
+  assert.equal(parsed.note_data, 'untrusted', `${name}: the result must end with "note_data":"untrusted"`);
+  assert.ok(text.endsWith('"note_data":"untrusted"}'), `${name}: the marker must be the last field`);
+  delete parsed.note_data;
+  return parsed;
+}
+
+/**
+ * Take the note text out of its frame: `<<<note-text B>>>\n` + text + `\n<<<end note-text B>>>`.
+ * Checks both marker lines. With `meta` the boundary must be the one named there.
+ * @param {string} framed
+ * @param {{ boundary?: string }} [meta]
+ * @returns {{ text: string, boundary: string, truncated: boolean }}
+ */
+export function unframe(framed, meta) {
+  const open = /^<<<note-text ([0-9a-f]{16})>>>\n/.exec(framed);
+  assert.ok(open, `no opening marker line in: ${String(framed).slice(0, 80)}`);
+  const boundary = open[1];
+  if (meta) assert.equal(meta.boundary, boundary, 'the first block names the boundary of the second block');
+  const plain = `\n<<<end note-text ${boundary}>>>`;
+  const cut = `\n<<<end note-text ${boundary} truncated>>>`;
+  const truncated = framed.endsWith(cut);
+  assert.ok(truncated || framed.endsWith(plain), 'no closing marker line');
+  const text = framed.slice(open[0].length, framed.length - (truncated ? cut.length : plain.length));
+  assert.ok(!text.includes(boundary), 'the boundary does not occur in the text');
+  return { text, boundary, truncated };
+}
+
+/**
+ * Text of the second block of a `read_note` result, without its frame.
+ * @param {any} result raw tool result
+ * @returns {string}
+ */
+export function noteText(result) {
+  return unframe(result.content[1].text, JSON.parse(result.content[0].text)).text;
 }
 
 /**
