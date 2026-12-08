@@ -232,13 +232,15 @@ export async function hybridSearch(ctx, { query, mode = 'auto', filter }) {
       // Copy what is needed before the first await: the index may change while files are read.
       const candidates = pool.map((hit) => {
         const note = index.notes.get(hit.id);
-        return { id: hit.id, head: note ? [note.name, note.title, ...note.aliases].join('\n') : '' };
+        return { id: hit.id, heads: note ? [note.name, note.title, ...note.aliases].map(phraseForm) : [] };
       });
       const checks = await mapLimit(candidates, 8, async (candidate) => {
         try {
           const text = await index.readText(candidate.id);
-          const haystack = phraseForm(`${candidate.head}\n${text}`);
-          return needles.every((needle) => haystack.includes(needle));
+          // The name, the title, each alias and the text are checked one by one.
+          // A phrase must not match across the seam between two of them.
+          const haystacks = [phraseForm(text), ...candidate.heads];
+          return needles.every((needle) => haystacks.some((haystack) => haystack.includes(needle)));
         } catch {
           return false;
         }

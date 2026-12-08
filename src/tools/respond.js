@@ -7,7 +7,7 @@
  */
 
 import { z } from 'zod';
-import { VaultError } from '../errors.js';
+import { VaultError, fsErrorCode } from '../errors.js';
 import { argsHash, decodeCursor, encodeCursor, fitList, paginate } from '../util/cursor.js';
 import { mapLimit } from '../util/fsx.js';
 import { toPosix } from '../vault/paths.js';
@@ -139,8 +139,9 @@ export function handler(ctx, name, fn) {
       return result;
     } catch (err) {
       if (!(err instanceof VaultError)) {
-        ctx.log.error('tool failed', { tool: name, error: err instanceof Error ? `${err.name}: ${err.message}` : 'unknown' });
-        ctx.log.debug('tool failure stack', { tool: name, stack: err instanceof Error ? err.stack : undefined });
+        // The message of an unexpected error can quote file content or a full path, so it is logged at debug level only.
+        ctx.log.error('tool failed', { tool: name, error: err instanceof Error ? err.name : 'unknown', code: fsErrorCode(err) });
+        ctx.log.debug('tool failure detail', { tool: name, stack: err instanceof Error ? err.stack : undefined });
       }
       return fail(fitError(ctx, err));
     }
