@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "vault-graph-mcp",
   "display_name": "Vault Graph",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Let Claude search, read and traverse your Obsidian vault as a knowledge graph.",
   "long_description": "Gives Claude read-only access to a folder of Markdown notes (an Obsidian vault) as a link graph: keyword and optional local semantic search, backlinks, link paths between notes, related notes, hubs, orphans and unresolved links. Reads the files directly, so Obsidian does not have to be running. Nothing leaves your machine.",
   "author": { "name": "Rahul Gupta", "url": "https://github.com/Rrocketter" },

@@ -1,6 +1,6 @@
 {
   "name": "vault-graph-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "mcpName": "io.github.Rrocketter/vault-graph-mcp",
   "description": "MCP server that lets Claude and other AI assistants search, read and traverse an Obsidian vault as a knowledge graph: backlinks, link paths, hubs, orphans and hybrid search. Works without the Obsidian app.",
   "license": "MIT",

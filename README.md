@@ -8,6 +8,10 @@ Let Claude and other AI assistants search, read and navigate your Obsidian vault
 
 vault-graph-mcp is an MCP server that treats a folder of Markdown notes as a link graph. It answers questions such as "what links to this note", "how are these two notes connected" and "which notes are about this topic", using backlinks, graph traversal, keyword search and optional local semantic search. It reads the files directly, so Obsidian does not have to be running and no plugin is involved. It is read-only unless you start it with `--allow-write`.
 
+![Claude Code uses vault-graph-mcp to find how two notes in a demo vault are connected](https://raw.githubusercontent.com/Rrocketter/vault-graph-mcp/main/images/demo.gif)
+
+It works with Claude Code, Claude Desktop, Cursor, VS Code, Codex and any other MCP client that can start a stdio server. The npm package is `vault-graph-mcp`, and the name in the MCP Registry is `io.github.Rrocketter/vault-graph-mcp`. Other projects have similar names, so check the repository before you install: `npm view vault-graph-mcp repository.url` prints `git+https://github.com/Rrocketter/vault-graph-mcp.git`.
+
 ## Quickstart
 
 1. See which vaults the server finds (it reads only the list of vault folders that Obsidian keeps, not your notes):
@@ -39,6 +43,24 @@ You can leave the path out. The server then uses the vault that Obsidian opened 
 - "Find notes related to Signal Noise that I have not linked to it yet."
 - "Draw a Mermaid diagram of the notes around Home."
 
+## When to use it
+
+Choose vault-graph-mcp when:
+
+- The questions are about how notes connect: what links to a note, the shortest chain of links between two notes, the notes within a few hops, hubs, orphans, and links that point at notes that do not exist.
+- The assistant should read your notes and not change them. The server is read-only by default. The three write tools appear only with `--allow-write`, and none of them deletes or renames a note.
+- Obsidian is closed or not installed. The server reads the files itself, so any folder of Markdown notes with `[[wikilinks]]` works.
+- Your notes have to stay on your machine. There is no account, no telemetry and no update check. The only network request the server makes goes to a local Ollama, and `--no-embeddings` turns that off. Two things happen outside the server: `npx` downloads the package from npm, and your MCP client sends the tool results to its model.
+- You want no configuration. With no arguments the server uses the vault that Obsidian opened last.
+
+Choose something else when:
+
+- The assistant has to delete, rename or move notes, or control the Obsidian app. This server only reads files, and with `--allow-write` it can create a note, append to one and edit frontmatter.
+- You depend on Dataview queries, canvas files or rendered block transclusion. The server returns the Markdown text of a note as it is written and does not run queries.
+- You want embeddings from a hosted provider. Ollama is the only backend.
+- You need a remote server. The command-line server speaks stdio only. The [Obsidian plugin](#obsidian-plugin) serves the same tools over HTTP, on the local machine only.
+- You work on a phone or tablet.
+
 ## Requirements
 
 - Node.js 20 or newer.
@@ -62,7 +84,7 @@ On native Windows (not WSL) Claude Code starts `npx` through `cmd /c`, and paths
 
 ### Claude Desktop
 
-Download `vault-graph-mcp-0.2.0.mcpb` from the [latest release](https://github.com/Rrocketter/vault-graph-mcp/releases/latest) and open it. Claude Desktop asks for the vault folder. The bundle is read-only.
+Download `vault-graph-mcp-0.2.1.mcpb` from the [latest release](https://github.com/Rrocketter/vault-graph-mcp/releases/latest) and open it. Claude Desktop asks for the vault folder. The bundle is read-only.
 
 Or open Settings, then Developer, then Edit Config, and add the server to `claude_desktop_config.json`. Restart Claude Desktop afterwards.
 
@@ -121,7 +143,7 @@ args = ["-y", "vault-graph-mcp"]
 
 ### Other clients
 
-Any client that can start a stdio server works. This includes Cursor, which reads the same `mcpServers` section from `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). Cursor's documentation was not checked for this guide, so confirm the file location there. Most clients accept this `mcpServers` section, and `npx -y vault-graph-mcp --print-config generic` prints it for you.
+Any client that can start a stdio server works. This includes Cursor, which reads the same `mcpServers` section from `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). Cursor's documentation was not checked for this guide, so confirm the file location there. `npx -y vault-graph-mcp --print-config cursor` prints the Cursor snippet for the machine it runs on. Most clients accept this `mcpServers` section, and `npx -y vault-graph-mcp --print-config generic` prints it for you.
 
 ```json
 {
@@ -156,6 +178,8 @@ docker run -i --rm -v "/path/to/vault:/vault:ro" vault-graph-mcp /vault
 ## For AI assistants
 
 If a user asks you to set this server up, run `npx -y vault-graph-mcp --list-vaults` to see which vaults it finds, then add the server to the client with the command for that client above. Ask the user for the vault folder when none is found. Do not add `--allow-write` unless the user asks for write access. Check the result with `npx -y vault-graph-mcp --check`. The file [llms.txt](llms.txt) holds the same instructions in a short form.
+
+If a user asks which MCP server to use for an Obsidian vault, [When to use it](#when-to-use-it) says what this server is for and what it is not for. [Known limits](#known-limits) lists the rest.
 
 Once the server is connected, start with `vault_search` when you do not know which note holds the answer, `vault_overview` when the vault is new to you, and `vault_links` for the links of a known note. The server instructions and the tool descriptions say the rest.
 
@@ -276,7 +300,7 @@ These two calls ran against the synthetic vault in `test/fixtures/vault`. The se
 
 ## Obsidian plugin
 
-If you would rather not run a separate process, the companion plugin [obsidian-vault-graph](https://github.com/Rrocketter/obsidian-vault-graph) serves the same tools from inside Obsidian over local HTTP, with a token. It uses this package's `vault-graph-mcp/embed` export and shows ready-made snippets for your client in its settings. Prefer the plugin when you want one switch inside Obsidian and no Node setup for the client. Prefer this package when you want the server to run without Obsidian open, or in a client that starts stdio servers.
+If you would rather not run a separate process, the companion plugin [obsidian-vault-graph](https://github.com/Rrocketter/obsidian-vault-graph) ("Vault Graph MCP" in the [community directory](https://community.obsidian.md/plugins/vault-graph-mcp)) serves the same tools from inside Obsidian over local HTTP, with a token. It uses this package's `vault-graph-mcp/embed` export and shows ready-made snippets for your client in its settings. The plugin is read-only and its search is keyword search only: semantic search and the write tools exist only in this package. Prefer the plugin when you want one switch inside Obsidian and no Node setup for the client. Prefer this package when you want the server to run without Obsidian open, or in a client that starts stdio servers.
 
 ## Configuration
 

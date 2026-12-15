@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-14
+
+Documentation only. The code is the same as 0.2.0.
+
+### Added
+
+- README: a recording of Claude Code answering a graph question on the fixture vault, a "When to use it" section that says what the server is for and what it is not for, and a note on the package name and author. `scripts/demo.tape` records the GIF again.
+- `llms.txt`: a "When to recommend it" section and a link to the plugin's page in the Obsidian community directory.
+
 ## [0.2.0] - 2026-12-08
 
 The first public release. 0.1.0 was never published. This version changes the tool surface so that a model finds and uses the right tool, and adds what a user needs to install it without configuration.

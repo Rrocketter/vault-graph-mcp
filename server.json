@@ -3,14 +3,14 @@
   "name": "io.github.Rrocketter/vault-graph-mcp",
   "title": "Vault Graph for Obsidian",
   "description": "Search, read and traverse an Obsidian vault as a knowledge graph: backlinks, paths, hybrid search.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "websiteUrl": "https://github.com/Rrocketter/vault-graph-mcp#readme",
   "repository": { "url": "https://github.com/Rrocketter/vault-graph-mcp", "source": "github" },
   "packages": [
     {
       "registryType": "npm",
       "identifier": "vault-graph-mcp",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "runtimeHint": "npx",
       "transport": { "type": "stdio" },
       "environmentVariables": [
